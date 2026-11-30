@@ -28,3 +28,6 @@ prj/Listings/
 *.iex
 boot_build.log
 tools/__pycache__/
+# ref/ holds SDK release packages (93~103 MB each) that exceed GitHub's 100MB file limit.
+# Keep them local only; the extracted SDKs are tracked under fs2101/sdk and ref/ is reference material.
+ref/*.zip

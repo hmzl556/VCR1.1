@@ -1,0 +1,7 @@
+r
+h
+erase
+loadbin loadbin\ble.bin 0x01000000
+r
+g
+q

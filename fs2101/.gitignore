@@ -1,0 +1,17 @@
+# FS2101 新芯片工程 —— 补充忽略规则
+#
+# 仓库根 .gitignore 已覆盖全部编译产物：
+#   *.o  *.crf  *.d  *.dep  *.map  *.axf  *.bin  *.hex  *.elf
+#   *.uvguix.*  *.bak  *.lst  *.rpt  *.htm  *.lnp  *.iex
+# 这里只补根规则没覆盖到的部分。
+
+# Keil / 构建日志（不属于源码，每次编译都会重新生成）
+*.log
+
+# 编译输出目录（体积大，交给上面的后缀规则兜底，这里显式兜住空目录与无后缀产物）
+Objects/
+Listings/
+bin/
+
+# Python 缓存（tools 下的脚本可能产生）
+__pycache__/

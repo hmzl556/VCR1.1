@@ -1,0 +1,8 @@
+<DataBase>
+
+  <Device>
+  <ChipInfo Vendor="JASMINE" Name="C002" Core="JLINK_CORE_CORTEX_M0"  WorkRAMAddr="0x20000000" WorkRAMSize="0x0000C000" />
+  <FlashBankInfo Name="External Flash" BaseAddr="0x01000000" MaxSize="0x00080000" Loader="Devices\JASMINE\C002.FLM" LoaderType="FLASH_ALGO_TYPE_OPEN" AlwaysPresent="1"/>
+  </Device>
+  
+</DataBase>
