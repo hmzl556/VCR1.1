@@ -29,6 +29,7 @@
 #include "irc.h"            /* IRC 红外发送驱动                     */
 #include "task_keyscan.h"
 #include "ir_learn.h"       /* 红外波形学习（TIM3 捕获）            */
+#include "cat1_usart1.h"    /* USART1_CAT1_Init — 仅配置 PA4/PA5 电平 */
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -111,7 +112,7 @@ void sdk_timer_resume(void)
     setSdkTimer(8U);
 }
 
-// 初始化 BLE 栈与 GATT/GAP（不启动广播），供 OTA 会话并行 HID 使用
+// 初始化 BLE 栈与 GATT/GAP（不启动广播）
 uint8_t ble_stack_init_only(void)
 {
 	ble_stack_init();			// 初始化 BLE 栈（host_init 初始化 GATT 层）
@@ -134,8 +135,8 @@ uint8_t ble_stack_init_only(void)
 // 启动 BLE 广播并完成相关初始化，返回状态码 0xa6U 表示成功
 uint8_t myBleStartAdv(void)
 {
-	(void)ble_stack_init_only();// 初始化 BLE 栈与 GATT/GAP（不启动广播），供 OTA 会话并行 HID 使用
-	ble_adv_start_by_bonding();	// 根据绑定状态选择广播模式
+	(void)ble_stack_init_only();// 初始化 BLE 栈与 GATT/GAP（不启动广播）
+	ble_adv_start_by_bonding();	// 天线匹配固件：恒发不可连接广播
 	return 0xa6U;				// 返回状态码 0xa6U 表示 BLE 广播已成功启动
 }
 
@@ -150,7 +151,7 @@ int main(void)
 {
 	delay_n_10us(50U * 100U);	// 上电后延时 50ms，等待电源稳定
 	initialGmem();				// 初始化全局内存与变量
-	initialGpio();				// 初始化 GPIO，主要是 LED
+	initialGpio();				// 初始化 GPIO：PB2(LTE_EN)=1 使 4G 模组上电，LED1/LED2 先灭
 	delay_n_10us(2000U * 100U); // 保留新板PA4/PA5切换USART1前的SWD下载窗口
 	co_log_init();				// 初始化日志模块，后续可使用 co_printf 输出日志
 
@@ -165,19 +166,12 @@ int main(void)
 	IWDG_ReloadKey();
 	IWDG_Enable();
 
-	co_printf("\r\n\r\nInitialization complete, starting FreeRTOS...\r\n");
-	co_printf("[BR REMOTE] SW version: %s\r\n", RC_READ_VAL_DEVICE_SW_VERSION);
-	co_printf("C heap %u bytes\r\n", (unsigned)((uintptr_t)&__heap_limit - (uintptr_t)&__heap_base));
+	/* 天线匹配专用固件：除「4G 通电 + BLE 持续广播 + 按键点灯」外不做任何事。
+	 * 因此这里不打印启动横幅，也不初始化红外/学习/RTOS 队列/CAT1 状态机/
+	 * 电源管理/组合键/心跳——那些模块一跑就会发码、上报或进低功耗。 */
 
-	ble_keyscan_init();			// 初始化按键扫描模块
-	irc_init();				// 初始化 IRC 红外发送
-	ir_learn_init(task_keyscan_ir_learn_result);	// 初始化红外学习（PB5 = TIM3_CH2）
-	rc_cat1_init();				// 初始化 Cat.1 模块
-	app_rtos_init();			// 初始化 RTOS
-
-	pm_state_init();			// 初始化电源管理状态机
-	combo_key_init();			// 初始化组合键管理器
-	heartbeat_init();			// 初始化服务器心跳定时器
+	ble_keyscan_init();			// 按键扫描：本固件只用于按键点灯
+	USART1_CAT1_Init();			// 只配 PA4/PA5（TX 空闲高、RX 上拉），全程不发 AT
 
 	(void)xTaskCreateStatic(task_ble_entry, "ble", BLE_TASK_STACK_WORDS, NULL, 3, s_ble_stack, &s_ble_tcb);
 	vTaskStartScheduler();		// 启动 FreeRTOS 调度器

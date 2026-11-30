@@ -53,9 +53,13 @@
 #define LPUARTx_Tx_GPIO_AF  GPIO_AF2_LPUART1
 #endif
 
-#define CO_PRINTF_ENABLE    (1U)    //开启co_printf功能，1: 开启，0: 关闭
+/* 1130 分支为天线匹配专用固件：运行期日志全部关闭，只有 task_ble.c 的
+ * 每 10 秒心跳行走 STDOUT() 直发。恢复量产固件时必须改回 1U。 */
+#define CO_PRINTF_ENABLE    (0U)    //开启co_printf功能，1: 开启，0: 关闭
 
+#if CO_PRINTF_ENABLE
 static uint8_t s_dbg_tmp_buf[256];
+#endif
 static uint32_t s_log_baud = 115200;//波特率115200
 void co_log_set_baud(uint32_t baud);
 

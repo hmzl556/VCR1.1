@@ -2,6 +2,14 @@
 
 本工程已合入并列VCR1.1-main-NEW-zzw的最新APP更新，原始工程来自20IWDG，参照用户确认已实机验证的“VCR-新板红外发送与自学习-PB4_PB5”L7工程完善红外学习。参考工程和20IWDG未修改。此次正式APP的适配固件尚未烧录验证，参考工程的实机结果不等于本APP已通过整机验收。
 
+> ⚠️ **1130 分支专用：本分支已改为「天线匹配测试固件」**
+> - 4G 模组只由 `initialGpio()` 上电（PB2 = LTE_EN 高），此后 MCU **不发任何 AT**（不初始化 CAT1 状态机、不调用 `rc_cat1_poll()`）
+> - BLE 只发**不可连接、不可扫描**广播（20ms，永不停止），不调用 `pm_state_process()`，不会进待机/休眠
+> - 按键只点亮 LED1（红），不发红外/HID、不上报；**LED2（蓝）常亮**表示当前运行该固件
+> - 运行期日志全部关闭，只保留每 10 秒一行 `[ANT] alive <秒>s adv=? key=?`
+> - 仅用于射频/天线调试，**不能量产、没有 OTA 回滚通道**（OTA 依赖 CAT1）；恢复正式固件前需还原 `main.c`、`task_ble.c`、`ble_adv.c` 的初始化与广播逻辑，并把 `bsp/common/src/co_printf.c` 的 `CO_PRINTF_ENABLE` 改回 `1U`
+> - 详细记录见 `暂时改动文档.md`
+
 ## 工程与下载
 
 - Keil：bleuart/prj/ble_dtss.uvprojx，目标ble，ARMCC 5.06 update 7。

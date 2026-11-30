@@ -18,13 +18,16 @@ void initialGpio(void)
 	GPIO_DeInit(GPIOB);
 
 	GPIO_InitStruct(&gpioSet);
-	gpioSet.Pin = GPIO_PIN_2 + GPIO_PIN_3 + GPIO_PIN_7;
+	/* PB4 = 红外发射（高有效 NPN 驱动）：上电先拉低作为普通输出，
+	 * 保证 IRC 初始化前发射管保持关断。 */
+	gpioSet.Pin = GPIO_PIN_2 + GPIO_PIN_3 + GPIO_PIN_4 + GPIO_PIN_7;
 	//gpioSet.Pin = GPIO_PIN_3 + GPIO_PIN_7;
 	gpioSet.GPIO_Mode = GPIO_MODE_OUTPUT_PP;
 	gpioSet.GPIO_Pull = GPIO_NO_PULL;
 	GPIO_InitPeripheral(GPIOB, &gpioSet);
 	GPIO_SetBits(GPIOB, GPIO_PIN_2);
 	GPIO_ResetBits(GPIOB, GPIO_PIN_3);
+	GPIO_ResetBits(GPIOB, GPIO_PIN_4);
 	GPIO_ResetBits(GPIOB, GPIO_PIN_7);
 }
 

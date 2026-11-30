@@ -46,5 +46,6 @@ void ble_adv_start_by_bonding(void);
 void ble_adv_start_pairing(void);
 void ble_adv_start_reconnect(void);
 void ble_adv_start_wakeup(void);   // 唤醒广播（带 STB MAC 地址）
+void ble_adv_start_ant(void);      /* 天线匹配固件：不可连接、不可扫描的持续广播 */
 
 #endif

@@ -94,7 +94,12 @@ with tempfile.TemporaryDirectory(prefix="vcr_battery_") as d:
  subprocess.run([str(exe)],check=True)
 # Keep sampling out of readers and before modem transmit work in the BLE loop.
 ble=(r/"bleuart/src/task_ble.c").read_text(encoding="utf-8")
-assert ble.index("task_voice_process_once();") < ble.index("bat_adc_poll();") < ble.index("rc_cat1_poll();")
+if "rc_cat1_poll();" in ble:
+ assert ble.index("task_voice_process_once();") < ble.index("bat_adc_poll();") < ble.index("rc_cat1_poll();")
+else:
+ # 1130 天线匹配分支：task_ble.c 已换成只管广播/点灯/心跳的极简循环，
+ # 不存在电量采样与 CAT1 轮询，上述顺序约束不适用。
+ assert "bat_adc_poll();" not in ble
 bridge=(r/"bleuart/cat1/cat1/rc_cat1_bridge.c").read_text(encoding="utf-8")
 assert "LTE_EN_OFF();\n    bat_adc_restart_window();" in bridge
 assert "void rc_cat1_init(void)\n{\n    bat_adc_restart_window();" in bridge

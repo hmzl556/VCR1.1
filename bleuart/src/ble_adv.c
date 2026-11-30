@@ -130,6 +130,8 @@ static adv_data_t scan_rsp_adv_dat_seg = {0};
 static adv_param_t adv_par_pairing = {0};
 static adv_param_t adv_par_reconnect = {0};
 static adv_param_t adv_par_wakeup = {0};
+/* 天线匹配专用固件：不可连接、不可扫描，20ms 持续广播 */
+static adv_param_t adv_par_ant = {0};
 // 设备名称（扫描响应里返回 Complete Local Name）
 // 可直接修改为自定义名称，例如 "MY_REMOTE"
 #define BLE_ADV_NAME "GehuaRemote" // 设备名称，符合GY/T 407-2024 条款附录C.2
@@ -242,8 +244,34 @@ int ble_adv_init(void)
         .scn_data_frag = &adv_dat_wakeup_scan_rsp_seg,
     };
 
-    // 默认先添加配对态广播集合，后续通过 start 函数切换/启用
-    le_adv_add(&adv_par_pairing, NULL, NULL);
+    // 天线匹配态参数：只发 LEGACY 广播（不含 CONNECTABLE / SCANNABLE）
+    // → ADV_NONCONN_IND：手机能扫描到该 MAC，但无法发起连接。
+    adv_par_ant = (adv_param_t){
+        .adv_hdl = 0x01,
+        .adv_ev_prop = ADV_EV_PROP_BITS_LEGACY,
+        .prim_adv_intv_min = 0x20, // 20ms
+        .prim_adv_intv_max = 0x20, // 20ms
+        .prim_adv_ch_map = (ADV_CH_MAP_37 | ADV_CH_MAP_38 | ADV_CH_MAP_39),
+        .own_addr_type = ADDR_TYPE_PUBLIC,
+        .peer_addr_type = ADDR_TYPE_PUBLIC,
+        .peer_addr = {0},
+        .adv_filter_policy = ADV_POLICY_PROC_SCAN_CONN_ALL,
+        .adv_tx_pwr = 0x7F,
+        .prim_adv_phy = ADV_PHY_1M,
+        .scnd_adv_max_skip = 0x00,
+        .scnd_adv_phy = ADV_PHY_1M,
+        .adv_sid = 0,
+        .scan_req_notif_en = false,
+        .adv_data_frag_pref = ADV_FRAG_PREF_CNTL_MAY_FRAG,
+        .adv_data_frag_num = 1,
+        .adv_data_frag = &adv_dat_reconnect_seg,   /* Flags 0x04 + HID UUID + Service Data */
+        .scn_data_frag_pref = ADV_FRAG_PREF_CNTL_MAY_FRAG,
+        .scn_data_frag_num = 0,                    /* 不可扫描：不发扫描响应 */
+        .scn_data_frag = NULL,
+    };
+
+    /* 天线匹配固件：默认句柄 0x01 就挂不可连接广播集 */
+    le_adv_add(&adv_par_ant, NULL, NULL);
 
     return 0;
 }
@@ -336,17 +364,19 @@ void ble_adv_start_wakeup(void)
     }
 }
 
+/**
+ * @brief 天线匹配专用：启动不可连接、不可扫描的持续广播
+ * @note  与绑定状态无关，开机即播；连接断开后的恢复路径同样走这里。
+ */
+void ble_adv_start_ant(void)
+{
+    le_adv_remove(0x01, NULL, NULL);
+    le_adv_add(&adv_par_ant, NULL, NULL);
+    ble_adv_start();
+}
+
 void ble_adv_start_by_bonding(void)
 {
-    if (peer_bonded_count() > 0) {
-        ble_adv_start_reconnect();
-    } else if (g_pairing_active) {
-        // KEY14+KEY3 组合键已触发，启动可发现广播
-        ble_adv_start_pairing();
-    } else {
-        // 无绑定且未触发配对（静默态）：不广播，由组合键手动发起
-        /* 组合键对应的丝印编号：音量- = K7、电视机业务 = K23，
-         * 即 TASK_KEYSCAN_KEY14 + TASK_KEYSCAN_KEY3（见 app_keyscan.h 的 keyscan_map 注释） */
-        co_printf("No bonding, skip advertising. Press volume- + TV business (K7+K23) to pair.\r\n");
-    }
+    /* 1130 分支为天线匹配固件：始终发不可连接广播，不看绑定、不进静默态。 */
+    ble_adv_start_ant();
 }
