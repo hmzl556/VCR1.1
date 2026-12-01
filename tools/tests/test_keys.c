@@ -50,8 +50,13 @@ int main(void){unsigned i;
  learn_active=false;store_ok=false;task_keyscan_ir_learn_result(IR_LEARN_EVT_DONE,0x51,0x37);
  assert(s_ir_feedback_left==10);for(i=1;i<=10;i++)scan(13160+100*i,0,0);
  assert(s_ir_learn_mode==IR_LEARN_MODE_WAIT_KEY);
- scan(14160,1u<<15,15);assert(!learn_active);scan(14160,0,0);
- scan(14161,1u<<12,12);assert(!learn_active);scan(14162,0,0);scan(14163,1u<<2,2);assert(learn_active);ota_busy=1;scan(14170,1u<<12,0);
+ /* 外壳背面说明：学习模式下按语音键退出，指示灯熄灭。
+  * 语音键不在可学习白名单内，按下即结束当前学习会话，而不是被静默忽略。 */
+ scan(14160,1u<<15,15);assert(!learn_active&&s_ir_learn_mode==IR_LEARN_MODE_OFF&&led1==0);scan(14160,0,0);
+ /* 重新进入学习模式（等价于长按电视电源 5s 后的 WAIT_KEY），继续验证键白名单 */
+ s_ir_learn_mode=IR_LEARN_MODE_WAIT_KEY;s_ir_learn_mode_ts_ms=14160;
+ s_ir_wait_release=false;s_ir_learn_led_on=true;led1=1;
+ scan(14161,0,0);scan(14161,1u<<12,12);assert(!learn_active);scan(14162,0,0);scan(14163,1u<<2,2);assert(learn_active);ota_busy=1;scan(14170,1u<<12,0);
  assert(!learn_active&&s_ir_learn_mode==IR_LEARN_MODE_OFF);ota_busy=0;scan(14180,0,0);
  /* TV short sends only on release, never repeats or sends on learning entry. */
  i=ir_presses;scan(14181,2,1);scan(14201,2,0);assert(ir_presses==i);
@@ -201,4 +206,31 @@ int main(void){unsigned i;
   hw[0]|=(1u<<3);factory_reset_process(137000,0,hw);
   assert(factory_rst_state==FACTORY_RST_IDLE);
  }
- puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order PASS");return 0;}
+ /* 外壳背面说明 + GY/T 407 §6.2 e)：15s 内无操作自动退出，
+  * 期间按语音键可提前退出。两条路径互不替代。
+  * 用 ir_learn_mode_process 直接驱动，避免依赖按键状态机时序。 */
+ {uint32_t hw0[5]={0,0,0,0,0};
+  /* A) 空闲 15s：到点自动退出、灯灭 */
+  s_ir_learn_mode=IR_LEARN_MODE_WAIT_KEY;s_ir_learn_mode_ts_ms=200000;
+  s_ir_learn_led_ts_ms=200000;s_ir_learn_led_on=true;s_ir_wait_release=false;led1=1;keys=0;
+  ir_learn_mode_process(214999,0,hw0);
+  assert(s_ir_learn_mode==IR_LEARN_MODE_WAIT_KEY);
+  ir_learn_mode_process(215000,0,hw0);
+  assert(s_ir_learn_mode==IR_LEARN_MODE_OFF&&led1==0);
+  /* B) 15s 内按语音键：提前退出，不必等到 15s。
+   *    注意 app_keyscan_read_key_id() 在 mock 里读全局 keys，必须一并设置。 */
+  s_ir_learn_mode=IR_LEARN_MODE_WAIT_KEY;s_ir_learn_mode_ts_ms=220000;
+  s_ir_learn_led_ts_ms=220000;s_ir_learn_led_on=true;s_ir_wait_release=false;led1=1;keys=0;
+  ir_learn_mode_process(223000,0,hw0);            /* 空闲 3s，未到 15s */
+  assert(s_ir_learn_mode==IR_LEARN_MODE_WAIT_KEY);
+  {uint32_t hwv[5]={(1u<<15),0,0,0,0};           /* 按下语音键 */
+   keys=(1u<<15);
+   ir_learn_mode_process(223010,15,hwv);
+   assert(s_ir_learn_mode==IR_LEARN_MODE_OFF&&led1==0);}
+  /* C) 语音键退出后不得泄漏到正常链路：不启动录音 */
+  {unsigned v=voice_starts;
+   s_ir_learn_mode=IR_LEARN_MODE_OFF;s_ir_suppress_until_release=true;
+   scan(223020,(1u<<15),15);assert(voice_starts==v);
+   scan(223030,0,0);scan(223060,0,0);assert(voice_starts==v);}
+ }
+ puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit PASS");return 0;}

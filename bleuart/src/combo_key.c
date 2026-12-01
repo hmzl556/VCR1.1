@@ -157,6 +157,9 @@ static void combo_do_pair(combo_key_def_t *c)
      */
     ble_gap_clear_bonding_info();
     g_pairing_active = true;
+    /* clear_bonding_info() 与上面这行之间没有机会执行 ble_gap_led_indicate()，
+     * 靠标志边沿检测不到「再次配对」，必须显式把指示灯状态机复位。 */
+    ble_gap_pairing_led_restart();
     pm_state_transition(PM_STATE_PAIRING);
     ble_adv_start_pairing();
 

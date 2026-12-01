@@ -649,30 +649,96 @@ peer_t ble_gap_get_peer(void)
 
 
 
-// 配对广播 LED2 快闪指示（200ms 周期）
-// 仅 KEY14+KEY3 组合键触发后 (g_pairing_active=true) 才闪烁
-#define PAIRING_LED_FLASH_MS 200U
+/* 配对广播 LED2 指示（外壳背面说明）：
+ *   配对中（广播、未连接、无绑定）→ 蓝灯【持续快闪】
+ *   配对成功（已连接或已绑定）    → 蓝灯【慢闪三下】，随后熄灭
+ * 仅 KEY14+KEY3 组合键触发后 (g_pairing_active=true) 才走这段逻辑。 */
+#define PAIRING_LED_FAST_MS       200U   /* 配对中快闪半周期 */
+#define PAIRING_LED_SLOW_MS       500U   /* 配对成功慢闪半周期 */
+#define PAIRING_LED_SUCCESS_TIMES 3U     /* 成功后慢闪次数 */
+
+enum {
+	PAIR_LED_IDLE = 0,      /* 未配对：熄灭 */
+	PAIR_LED_FAST,          /* 配对中：持续快闪 */
+	PAIR_LED_SUCCESS,       /* 配对成功：慢闪三下 */
+};
+
 static uint32_t g_pairing_led_ts_ms = 0;
 static bool     g_pairing_led_state = false;
+static uint8_t  g_pairing_led_left  = 0U;   /* 成功后剩余半周期数 */
+static uint8_t  g_pairing_led_phase = PAIR_LED_IDLE;
 
 volatile bool g_pairing_active = false;
 
 void ble_gap_led_indicate(void)
 {
-	if (g_pairing_active && ble_gap_get_peer() == NULL && peer_bonded_count() == 0) {
-		uint32_t now = app_now_ms();
-		if ((now - g_pairing_led_ts_ms) >= PAIRING_LED_FLASH_MS) {
+	bool pairing = g_pairing_active && (ble_gap_get_peer() == NULL) && (peer_bonded_count() == 0);
+	bool paired  = (ble_gap_get_peer() != NULL) || (peer_bonded_count() > 0);
+	uint32_t now = app_now_ms();
+
+	if (pairing) {
+		/* 配对中：持续快闪 */
+		g_pairing_led_phase = PAIR_LED_FAST;
+		if ((now - g_pairing_led_ts_ms) >= PAIRING_LED_FAST_MS) {
 			g_pairing_led_ts_ms = now;
 			g_pairing_led_state = !g_pairing_led_state;
-			if (g_pairing_led_state) SETLED2; else CLRLED2;
 		}
+		/* 每轮强制写电平：普通按键的 LED 逻辑会 CLRLED2，若不回写会打断闪烁 */
+		if (g_pairing_led_state) SETLED2; else CLRLED2;
+		return;
 	}
-	else {
-		if (g_pairing_led_state) {
+
+	if (g_pairing_led_phase == PAIR_LED_FAST) {
+		if (paired) {
+			/* 快闪 → 配对成功：转入慢闪三下 */
+			g_pairing_led_phase = PAIR_LED_SUCCESS;
+			g_pairing_led_left  = (uint8_t)(PAIRING_LED_SUCCESS_TIMES * 2U);
+			g_pairing_led_ts_ms = now;
+			g_pairing_led_state = true;
+			SETLED2;
+		} else {
+			/* 配对被取消（休眠/超时/清绑定）：直接熄灭，不给成功提示 */
+			g_pairing_led_phase = PAIR_LED_IDLE;
 			g_pairing_led_state = false;
 			CLRLED2;
 		}
+		return;
 	}
+
+	if (g_pairing_led_phase == PAIR_LED_SUCCESS) {
+		if (g_pairing_led_left != 0U) {
+			if ((now - g_pairing_led_ts_ms) >= PAIRING_LED_SLOW_MS) {
+				g_pairing_led_ts_ms = now;
+				g_pairing_led_state = !g_pairing_led_state;
+				g_pairing_led_left--;
+				if (g_pairing_led_left == 0U) {
+					g_pairing_led_state = false;
+					g_pairing_led_phase = PAIR_LED_IDLE;
+				}
+			}
+			if (g_pairing_led_state) SETLED2; else CLRLED2;
+		}
+		return;
+	}
+
+	/* IDLE：确保熄灭 */
+	if (g_pairing_led_state) {
+		g_pairing_led_state = false;
+		CLRLED2;
+	}
+}
+
+/* 重新开始配对指示：回到 IDLE，下一次 ble_gap_led_indicate() 重新进快闪。
+ * combo_do_pair() 里 clear_bonding_info() 会先把 g_pairing_active 置 false 再立刻
+ * 置回 true，两次调用之间不会插入 ble_gap_led_indicate()，因此靠标志边沿检测无法
+ * 察觉「又来了一次配对」。重复配对时必须显式调用本函数。 */
+void ble_gap_pairing_led_restart(void)
+{
+	g_pairing_led_phase = PAIR_LED_IDLE;
+	g_pairing_led_left  = 0U;
+	g_pairing_led_state = false;
+	g_pairing_led_ts_ms = app_now_ms();
+	CLRLED2;
 }
 
 // 清除 Flash 中的配对与绑定信息（恢复出厂设置时调用）

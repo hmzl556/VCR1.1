@@ -28,6 +28,7 @@ static unsigned cat1_modem_is_busy(void){return modem_busy;}
 static void cs_schedule(void){}
 static void *ble_gap_get_peer(void){return connected?(void*)1:NULL;}
 static void ble_gap_clear_bonding_info(void){++bond_clears;}
+static void ble_gap_pairing_led_restart(void){}
 static void ble_adv_start_pairing(void){++adv_pair_calls;}
 static void ble_adv_start_wakeup(void){++wakeup_calls;}
 static void pm_activity_notify(unsigned x){(void)x;}

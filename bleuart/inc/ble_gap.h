@@ -50,8 +50,10 @@ void ble_gap_process_disconnect_pending(void);
 
 /** 休眠唤醒后重建 GATT 服务表 (触发 Service Changed, 使 STB 失效缓存重订阅) */
 
-// LED 指示：配对广播且未连接时 LED2 快闪
+// LED 指示：配对中蓝灯持续快闪，配对成功后慢闪三下（外壳背面说明）
 void ble_gap_led_indicate(void);
+/* 重启配对指示灯状态机（回到熄灭），供重复配对时调用（详见 ble_gap.c 注释） */
+void ble_gap_pairing_led_restart(void);
 
 void ble_gap_clear_bonding_info(void);
 

@@ -473,6 +473,16 @@ static void ir_learn_mode_process(uint32_t now_ms, uint16_t key_id, const uint32
         }
         return;
     }
+    /* 外壳背面说明：在学习状态按语音键退出，指示灯熄灭。
+     * 放在可学习键判定之前，避免语音键落入「非学习型键」被静默忽略。 */
+    if (new_press && hw == TASK_KEYSCAN_VOICE) {
+        s_ir_learn_mode = IR_LEARN_MODE_OFF;
+        ir_learn_stop();
+        s_ir_learn_led_on = false;
+        task_keyscan_red_led(false);
+        co_printf("[IR   ] learn exit by voice key\r\n");
+        return;
+    }
     if (new_press && ir_key_learnable(hw)) {
         /* Only four policy-approved keys are learnable. Stop old capture
          * before retargeting; a cancellation must not exit the UI session. */
