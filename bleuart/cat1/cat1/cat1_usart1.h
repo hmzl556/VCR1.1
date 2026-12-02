@@ -25,6 +25,9 @@ extern volatile uint16_t USART1_CAT1_RX_HEAD;
 extern volatile uint16_t USART1_CAT1_RX_TAIL;
 
 void USART1_CAT1_Init(void);
+/** 模组断电后释放 PA4/PA5（TX 输出低、RX 输入无上拉），防止经模组
+ *  RXD 的 ESD 二极管反向灌电；AF 由下一次 USART1_CAT1_Init() 恢复。 */
+void USART1_CAT1_PinsRelease(void);
 /** Setup-only: switch 9600/115200, retain RX DMA_CH2, discard old RX.
  * Caller must have no active AT transaction/TX; returns -1 for invalid input. */
 int USART1_CAT1_SetBaudrate(uint32_t baud);

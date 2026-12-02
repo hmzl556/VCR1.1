@@ -266,6 +266,40 @@ void USART1_CAT1_Init(void)
 }
 
 /**
+ * @brief 模组断电后释放 UART 引脚，避免经模组 RXD 反向灌电。
+ *
+ * TX 若保持 AF 推挽（空闲高电平），LTE_EN_OFF 后 3.3V 会经已断电模组
+ * RXD 口的 ESD 二极管灌回模组 VDD，把 VDD 拉低触发 NRST —— 现场表现为
+ * 断电瞬间的 `[RST ] ctrlsts=0x00000008 PIN` 复位。
+ * RX 同样去掉上拉，避免经模组 TX 引脚形成第二条灌电通路。
+ * 恢复 AF 由 USART1_CAT1_Init() 完成（每次上电必经）。
+ */
+void USART1_CAT1_PinsRelease(void)
+{
+    GPIO_InitType gpio;
+
+    /* 先关接收器：RX 改为无上拉输入后不再产生 ORE/帧错误中断 */
+    USART_Enable(USART1, DISABLE);
+    USART_EnableDMA(USART1, USART_DMAREQ_RX | USART_DMAREQ_TX, DISABLE);
+    (void)USART_ReceiveData(USART1);
+    USART_ClrFlag(USART1, USART_FLAG_OREF);
+    NVIC_ClearPendingIRQ(USART1_IRQn);
+
+    /* 先压低 ODR 再切输出，避免切换瞬间出现高电平毛刺 */
+    GPIO_ResetBits(USART1_CFG_GPIO_PORT, USART1_CFG_TX_PIN);
+    GPIO_InitStruct(&gpio);
+    gpio.Pin       = USART1_CFG_TX_PIN;
+    gpio.GPIO_Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.GPIO_Pull = GPIO_NO_PULL;
+    GPIO_InitPeripheral(USART1_CFG_GPIO_PORT, &gpio);
+
+    gpio.Pin       = USART1_CFG_RX_PIN;
+    gpio.GPIO_Mode = GPIO_MODE_INPUT;
+    gpio.GPIO_Pull = GPIO_NO_PULL;
+    GPIO_InitPeripheral(USART1_CFG_GPIO_PORT, &gpio);
+}
+
+/**
  * @brief USART1 错误路径：清 OREF；数据由 DMA 搬运，勿再读 RXDNE 抢字节。
  */
 void USART1_CAT1_IRQHandler(void)

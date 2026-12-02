@@ -1266,6 +1266,14 @@ void rc_cat1_power_down(void)
 	/* 4. 硬件断电 */
 	LTE_EN_OFF();
     bat_adc_restart_window();
+
+	/*
+	 * 5. 释放 UART 引脚：模组已断电，TX 若仍是 AF 推挽空闲高电平，会经
+	 *    模组 RXD 的 ESD 二极管反向灌电，把 VDD 拉低触发 NRST（现场表现为
+	 *    断电后约 0.4 s 的 0x08 PIN 复位）。AF 由下次上电的
+	 *    rc_cat1_init() → USART1_CAT1_Init() 恢复。
+	 */
+	USART1_CAT1_PinsRelease();
 }
 
 /**
