@@ -129,6 +129,43 @@ void task_keyscan_set_ctrl_target(uint8_t target)
 }
 
 /**
+ * @brief  按键确认灯：确认按下即点亮，松开熄灭。
+ * @note   与旧逻辑的区别：旧逻辑要等路由完成、按「实际走通的链路」点亮，
+ *         静默键完全不亮，用户会觉得灯有延迟或按键坏了。改为按下即反馈。
+ *         颜色规则：
+ *           语音键        —— 固定蓝灯（所有模式）；
+ *           电视电源键    —— 固定红灯（任何模式下都只控电视，走红外）；
+ *           电视模式      —— 红灯；
+ *           机顶盒模式    —— 已连蓝牙蓝灯、未连蓝牙红灯。
+ *         注意：灯已不再代表「真的发出去了」，路由是否正确请看串口日志。
+ */
+static void keyscan_led_key_press(void)
+{
+    if (key_active == TASK_KEYSCAN_VOICE) {
+        task_keyscan_red_led(false);
+        SETLED2;
+        return;
+    }
+    if (key_active == TASK_KEYSCAN_TV_POWER) {
+        CLRLED2;
+        task_keyscan_red_led(true);
+        return;
+    }
+    if (ctrl_effective_mode() == CONTROL_MODE_TV) {
+        CLRLED2;
+        task_keyscan_red_led(true);
+        return;
+    }
+    if (ble_gap_get_peer() != NULL) {
+        task_keyscan_red_led(false);
+        SETLED2;
+    } else {
+        CLRLED2;
+        task_keyscan_red_led(true);
+    }
+}
+
+/**
  * @brief  本次是否只下载了电视机键值（没有 blestb，也没有 irstb）
  * @note   APP 里选"电视机 + 红外"下载时只下发 irtv。此时用户的目的就是控电视，
  *         按键必须走电视机红外；若仍按机顶盒模式发蓝牙，发出去的是编译期默认码，
@@ -168,7 +205,6 @@ typedef enum {
 
 /** @brief 长按右侧电视机电源键进入学习模式的触发时长 */
 #define IR_LEARN_TRIGGER_MS       5000U
-#define IR_TV_POWER_LED_MS        100U
 /** @brief 学习模式无操作超时 */
 #define IR_LEARN_MODE_TIMEOUT_MS  15000U
 
@@ -780,14 +816,9 @@ static void task_keyscan_process_core(void)
 				key_long_triggered = false;
                 key_menu_check_triggered = false;
 
-				// 按键 LED 指示：按下亮，松开灭
-				// 电视电源键固定走红外（且是学习入口），先给红灯；
-				// 其余键等到下面路由完成后再按"实际走了哪条链路"点亮：
-				//   蓝牙发出 → 蓝灯(LED2)；红外发出 → 红灯；两者都没发 → 不亮。
-				if (key_active == TASK_KEYSCAN_TV_POWER) {
-                    CLRLED2;
-                    /* 目标 3「仅机顶盒」下电视电源键静默（长按进学习不受影响） */
-                    task_keyscan_red_led(ctrl_target_get() != CTRL_TARGET_STB_ONLY);
+				/* 按键确认灯：确认按下即点亮，不再等待路由结果 */
+				if (key_active != 0u) {
+                    keyscan_led_key_press();
                 }
 
                 s_ir_key_routed = false;
@@ -884,18 +915,6 @@ static void task_keyscan_process_core(void)
                     if (udp_ota_session_busy()) cs_schedule();
                 }
 
-                /* LED 反映实际走通的链路：蓝牙→蓝灯，红外→红灯，无输出→不亮 */
-                if (key_active != TASK_KEYSCAN_TV_POWER) {
-                    if (s_hid_key_sent) {
-                        SETLED2;
-                    } else if (s_ir_key_routed) {
-                        task_keyscan_red_led(true);
-                    } else {
-                        CLRLED2;
-                        task_keyscan_red_led(false);
-                    }
-                }
-
 				if (key_active != TASK_KEYSCAN_KEY15) {
 					task_keyscan_rc_notify(0x01u);
 				} else if (ble_gap_get_peer() == NULL) {
@@ -909,13 +928,6 @@ static void task_keyscan_process_core(void)
 		case KEY_STATE_PRESSED:
 		{
 			uint8_t hw_key = app_keyscan_read_key_id();
-
-            /* A brief red pulse distinguishes the TV power press from the
-             * solid red indication after the 5-second learning threshold. */
-            if (key_active == TASK_KEYSCAN_TV_POWER &&
-                now_ms - key_press_start_ms >= IR_TV_POWER_LED_MS) {
-                task_keyscan_red_led(false);
-            }
 
 			/* Right TV power KEY1 long hold 5s learns; left STB power KEY18 remains normal. */
 			if (key_active == TASK_KEYSCAN_TV_POWER && hw_key == TASK_KEYSCAN_TV_POWER

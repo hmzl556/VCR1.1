@@ -36,7 +36,7 @@ int main(void){unsigned i;
  scan(5030,0,0);scan(5050,0,0);
  scan(5100,2,1);scan(5120,2,0);assert(ir_presses==0&&hid_presses==1&&wakeup_calls==1);
  assert(led1==1&&led2==0);scan(5219,2,0);assert(led1==1);
- scan(5220,2,0);assert(led1==0);scan(10119,2,0);assert(led1==0);
+ scan(5220,2,0);assert(led1==1);scan(10119,2,0);assert(led1==1);
  i=hid_releases;
  scan(10120,2,0);assert(s_ir_learn_mode==IR_LEARN_MODE_WAIT_KEY&&hid_releases==i&&led1==1);
  scan(10130,2,1);assert(!learn_active);
@@ -256,7 +256,7 @@ int main(void){unsigned i;
   /* --- 目标 3：仅机顶盒，电视电源键与电视业务键均静默 --- */
   t=235000;connected=true;ctrl_target_mock=3u;task_keyscan_set_ctrl_target(3u);
   {unsigned ir=ir_presses,h=hid_presses;
-   scan(t,2,1);scan(t+20,2,0);assert(led1==0);                    /* 按下不给红灯 */
+   scan(t,2,1);scan(t+20,2,0);assert(led1==1);                    /* 按键确认灯：静默也亮 */
    scan(t+30,0,0);scan(t+60,0,0);assert(ir_presses==ir);          /* 松开不发码 */
    scan(t+100,(1u<<3),3);scan(t+120,(1u<<3),0);
    assert(hid_presses==h&&ir_presses==ir);                        /* 电视业务静默 */
@@ -311,4 +311,62 @@ int main(void){unsigned i;
   assert(ctrl_save_mock==1u&&ctrl_target_mock==1u);
   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
  }
- puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset PASS");return 0;}
+ /* 按键确认灯：确认按下即点亮，不再等路由结果；颜色由模式与蓝牙连接决定。
+  *   语音键        -> 任何模式都蓝灯
+  *   电视电源键    -> 红灯（任何模式都只控电视）
+  *   电视模式      -> 红灯
+  *   机顶盒已连    -> 蓝灯
+  *   机顶盒未连    -> 红灯
+  * 静默键（真的不发码）也必须亮，这正是本次改动的目的。 */
+ {
+  unsigned t=260000;
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+  /* 先释放上一个用例残留的按键，确保从 IDLE 起步 */
+  connected=true;scan(t-200,0,0);scan(t-160,0,0);
+  /* 机顶盒 + 已连：普通键蓝灯 */
+  led1=0;led2=0;
+  scan(t,1u<<4,4);scan(t+20,1u<<4,0);
+  assert(led1==0&&led2==1);
+  scan(t+30,1u<<4,0);scan(t+40,0,0);scan(t+80,0,0);
+  assert(led1==0&&led2==0);
+  /* 机顶盒 + 未连：普通键红灯 */
+  connected=false;led1=0;led2=0;
+  scan(t+200,1u<<4,4);scan(t+220,1u<<4,0);
+  assert(led1==1&&led2==0);
+  scan(t+230,1u<<4,0);scan(t+240,0,0);scan(t+280,0,0);
+  assert(led1==0&&led2==0);
+  /* 语音键：未连蓝牙也蓝灯 */
+  connected=false;led1=0;led2=0;
+  scan(t+400,1u<<15,15);scan(t+420,1u<<15,0);
+  assert(led1==0&&led2==1);
+  scan(t+430,1u<<15,0);scan(t+440,0,0);scan(t+480,0,0);
+  /* 电视模式：普通键红灯（含电视模式下静默的频道+） */
+  connected=true;task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_TV);
+  led1=0;led2=0;
+  scan(t+600,1u<<11,11);scan(t+620,1u<<11,0);      /* 频道+ 电视模式静默 */
+  assert(led1==1&&led2==0);
+  scan(t+630,1u<<11,0);scan(t+640,0,0);scan(t+680,0,0);
+  assert(led1==0&&led2==0);
+  /* 语音键在电视模式下仍蓝灯 */
+  led1=0;led2=0;
+  scan(t+800,1u<<15,15);scan(t+820,1u<<15,0);
+  assert(led1==0&&led2==1);
+  scan(t+830,1u<<15,0);scan(t+840,0,0);scan(t+880,0,0);
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+  /* 目标 2：电视业务键静默，但确认灯照亮（机顶盒+已连 -> 蓝） */
+  ctrl_target_mock=2u;task_keyscan_set_ctrl_target(2u);connected=true;
+  led1=0;led2=0;
+  scan(t+1000,1u<<3,3);scan(t+1020,1u<<3,0);
+  assert(led1==0&&led2==1);
+  scan(t+1030,1u<<3,0);scan(t+1040,0,0);scan(t+1080,0,0);
+  /* 目标 4：机顶盒电源键静默，模式为电视，确认灯红灯 */
+  ctrl_target_mock=4u;task_keyscan_set_ctrl_target(4u);connected=true;
+  led1=0;led2=0;
+  scan(t+1200,1u<<18,18);scan(t+1220,1u<<18,0);
+  assert(led1==1&&led2==0);
+  scan(t+1230,1u<<18,0);scan(t+1240,0,0);scan(t+1280,0,0);
+  assert(led1==0&&led2==0);
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+ }
+ puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection PASS");return 0;}
