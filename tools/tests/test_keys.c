@@ -36,7 +36,10 @@ int main(void){unsigned i;
  scan(5030,0,0);scan(5050,0,0);
  scan(5100,2,1);scan(5120,2,0);assert(ir_presses==0&&hid_presses==1&&wakeup_calls==1);
  assert(led1==1&&led2==0);scan(5219,2,0);assert(led1==1);
- scan(5220,2,0);assert(led1==1);scan(10119,2,0);assert(led1==1);
+ /* 电视电源键按下只给 200ms 红脉冲：熄灭后才与「长按 5s 学习模式常亮」区分 */
+ scan(5319,2,0);assert(led1==1);
+ scan(5320,2,0);assert(led1==0);
+ scan(10119,2,0);assert(led1==0);
  i=hid_releases;
  scan(10120,2,0);assert(s_ir_learn_mode==IR_LEARN_MODE_WAIT_KEY&&hid_releases==i&&led1==1);
  scan(10130,2,1);assert(!learn_active);

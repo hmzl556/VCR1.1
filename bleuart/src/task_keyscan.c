@@ -129,14 +129,16 @@ void task_keyscan_set_ctrl_target(uint8_t target)
 }
 
 /**
- * @brief  按键确认灯：确认按下即点亮，松开熄灭。
+ * @brief  按键确认灯：确认按下即点亮，与是否真的发出无关。
  * @note   与旧逻辑的区别：旧逻辑要等路由完成、按「实际走通的链路」点亮，
  *         静默键完全不亮，用户会觉得灯有延迟或按键坏了。改为按下即反馈。
  *         颜色规则：
- *           语音键        —— 固定蓝灯（所有模式）；
- *           电视电源键    —— 固定红灯（任何模式下都只控电视，走红外）；
- *           电视模式      —— 红灯；
- *           机顶盒模式    —— 已连蓝牙蓝灯、未连蓝牙红灯。
+ *           语音键        —— 固定蓝灯（所有模式），按住常亮；
+ *           电视电源键    —— 固定红灯（任何模式下都只控电视，走红外），
+ *                           但只亮 IR_TV_POWER_LED_MS 后熄灭，
+ *                           用于与长按 5s 后的学习模式红灯常亮区分；
+ *           电视模式      —— 红灯，按住常亮；
+ *           机顶盒模式    —— 已连蓝牙蓝灯、未连蓝牙红灯，按住常亮。
  *         注意：灯已不再代表「真的发出去了」，路由是否正确请看串口日志。
  */
 static void keyscan_led_key_press(void)
@@ -205,6 +207,11 @@ typedef enum {
 
 /** @brief 长按右侧电视机电源键进入学习模式的触发时长 */
 #define IR_LEARN_TRIGGER_MS       5000U
+/**
+ * 电视电源键按下的红色脉冲时长。短脉冲用于和「长按 5s 后进入学习模式的
+ * 红灯常亮」区分：脉冲熄灭 → 再亮起常亮＝已进入学习模式，用户可感知。
+ */
+#define IR_TV_POWER_LED_MS        200U
 /** @brief 学习模式无操作超时 */
 #define IR_LEARN_MODE_TIMEOUT_MS  15000U
 
@@ -928,6 +935,13 @@ static void task_keyscan_process_core(void)
 		case KEY_STATE_PRESSED:
 		{
 			uint8_t hw_key = app_keyscan_read_key_id();
+
+			/* 电视电源键按下只给一个短红脉冲：熄灭后再亮起常亮＝已进入
+			 * 学习模式，用户据此判断是否按够 5 秒。 */
+			if (key_active == TASK_KEYSCAN_TV_POWER &&
+			    now_ms - key_press_start_ms >= IR_TV_POWER_LED_MS) {
+				task_keyscan_red_led(false);
+			}
 
 			/* Right TV power KEY1 long hold 5s learns; left STB power KEY18 remains normal. */
 			if (key_active == TASK_KEYSCAN_TV_POWER && hw_key == TASK_KEYSCAN_TV_POWER
