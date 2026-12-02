@@ -453,6 +453,11 @@
               <FileType>5</FileType>
               <FilePath>..\cat1\cat1\rc_protocol.h</FilePath>
             </File>
+            <File>
+              <FileName>pm_config.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\pmu\inc\pm_config.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -597,6 +602,11 @@
               <FileName>heartbeat.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\cat1\cat1\heartbeat.c</FilePath>
+            </File>
+            <File>
+              <FileName>rc_hs.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\cat1\cat1\rc_hs.c</FilePath>
             </File>
             <File>
               <FileName>cat1_usart1.c</FileName>

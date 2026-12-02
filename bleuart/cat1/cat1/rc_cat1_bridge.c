@@ -23,6 +23,8 @@
 #include "flash_layout.h"
 #include "qflash.h"
 #include "userhard.h"   /* LTE_EN_ON / LTE_EN_OFF / LTE_EN_IS_ON */
+#include "rc_hs.h"     /* RC-HS1 绑定握手：失败策略/锁定 */
+#include "iwdg.h"      /* IWDG_ReloadKey：复位前喂狗 */
 
 #ifndef CAT1_MODEM_BOOT_DELAY_MS
 #define CAT1_MODEM_BOOT_DELAY_MS  2000u		//启动CAT1之前的上电等待时间
@@ -485,6 +487,7 @@ static void rc_cat1_manual_check_poll(void)
 static void rc_cat1_on_setup_ok(void)
 {
 	s_udp_ready = 1u;
+	rc_hs_unlock();            /* setup 内含握手，走到这里即已通过 */
 	s_sktsend_fail_streak = 0u;
 	s_silent_dl = 0u;
 	s_silent_rebuild_pending = 0u;
@@ -513,6 +516,23 @@ uint8_t rc_cat1_udp_is_ready(void)
 	return s_udp_ready;
 }
 
+/**
+ * @brief 绑定握手失败（3 次重试用尽）
+ * @note  第 1 次：复位系统（清掉可疑状态，重新判定一次）；
+ *        若本次启动的复位原因已是"握手失败引起的软件复位"→ 进入锁定态，不再复位。
+ */
+static void rc_cat1_on_auth_fail(void)
+{
+	if (rc_hs_auth_fail_action() == RC_HS_ACTION_RESET) {
+		co_printf("[RC   ] handshake FAILED, system reset\r\n");
+		IWDG_ReloadKey();
+		NVIC_SystemReset();
+		return;
+	}
+	co_printf("[RC   ] handshake FAILED again -> LOCKED\r\n");
+	rc_hs_lock();
+	rc_cat1_power_down();
+}
 static void rc_cat1_setup_poll(void)
 {
 	int setup_rc;
@@ -536,6 +556,10 @@ static void rc_cat1_setup_poll(void)
 	}
 	if (setup_rc == CAT1_SETUP_OK) {
 		rc_cat1_on_setup_ok();
+		return;
+	}
+	if (setup_rc == CAT1_SETUP_AUTH_FAIL) {
+		rc_cat1_on_auth_fail();
 		return;
 	}
 
@@ -970,10 +994,52 @@ static void rc_cat1_tx_step(void)
 	rc_cat1_inflight_6868_clear();
 }
 
+#if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
+static uint32_t s_rchs_probe_due_ms;
+
+/**
+ * @brief 模组在电期间的握手抽查
+ * @note  业务优先：任何待发/在途/OTA 都不抽查，绝不挤占上报时延
+ */
+static void rc_cat1_rchs_probe_try(uint32_t now_ms)
+{
+	if (cat1_skt_udp_rchs_probe_active() != 0u) {
+		return;
+	}
+	if (s_rchs_probe_due_ms == 0u) {
+		s_rchs_probe_due_ms = now_ms + ((uint32_t)RCHS_ONLINE_PERIOD_S * 1000u);
+		return;
+	}
+	if ((int32_t)(now_ms - s_rchs_probe_due_ms) < 0) {
+		return;
+	}
+	if (cat1_modem_is_busy() != 0u || s_tx_waiting != 0u || s_pending_tlv != 0u
+	    || s_manual_tag01_pending != 0u || udp_ota_session_busy() != 0u
+	    || udp_ota_is_active() != 0u || remote_report_queue_count() != 0u
+	    || rc_key_input_has_pending_tag10() != 0u) {
+		return;
+	}
+	if (cat1_skt_udp_rchs_probe_start() != 0) {
+		s_rchs_probe_due_ms = now_ms + ((uint32_t)RCHS_ONLINE_PERIOD_S * 1000u);
+	}
+}
+#endif
 static void rc_cat1_poll_core(uint8_t ota_exclusive)
 {
 	uint32_t now_ms;
 	cat1_modem_result_t mr;
+#if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
+	uint8_t probe_active = 0u;
+#endif
+
+	/* 绑定握手锁定态：停机待命，只有"长按按键触发的重试"才给模组上电 */
+	if (rc_hs_is_locked() != 0u) {
+		if (rc_hs_take_lock_retry() == 0u) {
+			return;
+		}
+		co_printf("[RC   ] lock retry: power up for handshake\r\n");
+		rc_cat1_power_up();
+	}
 
     /* 键值下载持有独占会话期间暂停 CAT1 新业务：下载工作区借用了 Flash 写缓冲，
      * 且 CAT1 组帧会与下载争用同一片资源。恢复由会话结束自动完成。
@@ -1047,6 +1113,9 @@ static void rc_cat1_poll_core(uint8_t ota_exclusive)
 		rc_cat1_try_silent_rebuild();
 	}
 
+#if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
+	rc_cat1_rchs_probe_try(rc_cat1_now_ms());
+#endif
 	rc_cat1_manual_check_poll();
 	(void)udp_ota_poll_stall_pause();
 	if (udp_ota_take_pause_event() != 0u) {
@@ -1059,7 +1128,20 @@ static void rc_cat1_poll_core(uint8_t ota_exclusive)
 		cat1_skt_udp_drain_urc();
 	}
 
+#if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
+	probe_active = cat1_skt_udp_rchs_probe_active();
+#endif
 	mr = cat1_modem_step();
+#if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
+	if (probe_active != 0u && mr != CAT1_MODEM_BUSY) {
+		if (cat1_skt_udp_rchs_probe_finish(mr) == 0u) {
+			co_printf("[RC   ] online handshake FAILED\r\n");
+			rc_cat1_on_auth_fail();
+			return;
+		}
+		co_printf("[RC   ] online handshake OK\r\n");
+	}
+#endif
 	if (s_tx_waiting != 0u && s_inflight_ota == 0u
 	    && cat1_skt_udp_take_uplink_ok_event() != 0u) {
 		rc_cat1_on_uplink_ok_early();

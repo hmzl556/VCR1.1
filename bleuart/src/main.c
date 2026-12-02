@@ -26,6 +26,7 @@
 #include "combo_key.h"      /* 组合键管理器（配对/解配）           */
 #include "heartbeat.h"      /* 服务器心跳定时器                     */
 #include "iwdg.h"           /* IWDG 独立看门狗                     */
+#include "rc_hs.h"          /* RC-HS1 绑定握手：复位原因/初始化     */
 #include "irc.h"            /* IRC 红外发送驱动                     */
 #include "task_keyscan.h"
 #include "ir_learn.h"       /* 红外波形学习（TIM3 捕获）            */
@@ -158,6 +159,47 @@ int main(void)
 	 * 初始化 IWDG 独立看门狗：LSI 32KHz / 256 = 125Hz, 1250 ticks = 10 秒超时。
 	 * 休眠期间 LSI 停止，IWDG 随之停止，不会误触发。
 	 */
+
+	/*
+	 * 复位原因与崩溃现场诊断（必须在清 RMRSTF 之前读）。
+	 * CTRLSTS 各 RSTF 位是「或」累积的，只清 RMRSTF 不一定能清掉全部，
+	 * 因此这里先读再清，并把本次的值打印出来，用于区分：
+	 *   IWDG —— 卡死后被看门狗复位（主循环某处阻塞）
+	 *   SFT  —— HardFault_Handler 里的 SYSRESETREQ（真的崩了）
+	 *   POR/PIN —— 掉电或外部复位（电源问题，转硬件）
+	 */
+	{
+		uint32_t rst = RCC->CTRLSTS;
+		co_printf("[RST ] ctrlsts=0x%08X%s%s%s%s%s\r\n", (unsigned)rst,
+		          (rst & RCC_CTRLSTS_IWDGRSTF) ? " IWDG" : "",
+		          (rst & RCC_CTRLSTS_WWDGRSTF) ? " WWDG" : "",
+		          (rst & RCC_CTRLSTS_SFTRSTF)  ? " SFT"  : "",
+		          (rst & RCC_CTRLSTS_PORRSTF)  ? " POR"  : "",
+		          (rst & RCC_CTRLSTS_PINRSTF)  ? " PIN"  : "");
+
+		/*
+		 * RC-HS1：只有"握手失败引起的软件复位"才算累计失败。
+		 * 排除 POR/PIN/IWDG —— 这些是用户主动重判或看门狗复位，不应升级为锁定。
+		 */
+		rc_hs_note_reset((uint8_t)(((rst & RCC_CTRLSTS_SFTRSTF) != 0u &&
+		                          (rst & (RCC_CTRLSTS_PORRSTF | RCC_CTRLSTS_PINRSTF |
+		                                 RCC_CTRLSTS_IWDGRSTF)) == 0u) ? 1u : 0u));
+
+		/* HardFault_Handler 写在 SRAM 保留区（见 startup_br1601x.s）：
+		 *   [0]=0xDEADBEEF magic  [1]=reason  [2]=故障 PC */
+		{
+			volatile uint32_t *crash = (volatile uint32_t *)0x2000BBE0u;
+			uint32_t magic = crash[0];
+
+			if (magic == 0xDEADBEEFu) {
+				co_printf("[RST ] HARDFAULT reason=%u pc=0x%08X\r\n",
+				          (unsigned)crash[1], (unsigned)crash[2]);
+			}
+			/* 无论是否命中都清掉，避免下次上电误报上一次的现场 */
+			crash[0] = 0u;
+		}
+	}
+
 	RCC->CTRLSTS |= RCC_CTRLSTS_RMRSTF;        /* 清除残留复位标志          */
 	IWDG_WriteConfig(IWDG_WRITE_ENABLE);
 	IWDG_SetPrescalerDiv(IWDG_PRESCALER_DIV256);
@@ -173,6 +215,8 @@ int main(void)
 	irc_init();				// 初始化 IRC 红外发送
 	ir_learn_init(task_keyscan_ir_learn_result);	// 初始化红外学习（PB5 = TIM3_CH2）
 	rc_cat1_init();				// 初始化 Cat.1 模块
+	rc_hs_init();				// 绑定握手算法层（XTEA/密钥/nonce）
+	rc_hs_seed(sdk_timer_get_current_ms() ^ 0x52434853u);	// 种子：开机毫秒 + 固定盐（rc_hs 内部再扩展）
 	app_rtos_init();			// 初始化 RTOS
 
 	pm_state_init();			// 初始化电源管理状态机

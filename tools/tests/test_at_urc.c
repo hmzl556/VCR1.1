@@ -1,4 +1,6 @@
 #include "mock_merge.h"
+#define RCHS_ENFORCE 0u   /* 老用例不涉及绑定握手 */
+#include "rc_hs.c"
 #include "cat1_skt_udp.c"
 static void route(const char *in,char *out)
 {

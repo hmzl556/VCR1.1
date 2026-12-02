@@ -16,10 +16,11 @@ typedef enum {
 	CAT1_MODEM_FAIL,
 } cat1_modem_result_t;
 
-/** setup_step：1=进行中，0=成功，-1=失败 */
+/** setup_step：1=进行中，0=成功，-1=失败，-2=绑定握手鉴权失败（见 docs/RC-HS1绑定握手） */
 #define CAT1_SETUP_BUSY  1
 #define CAT1_SETUP_OK    0
 #define CAT1_SETUP_FAIL  (-1)
+#define CAT1_SETUP_AUTH_FAIL (-2)
 
 /**
  * @brief 推进进行中的 AT 事务（仅消费 ring 已有字节，不阻塞）。
@@ -109,6 +110,18 @@ void cat1_skt_udp_bind_recv_buf(uint8_t *buf, uint16_t cap);
 
 /** @brief  0=丢弃 ECSORF 写入 bind 目标（入队/发送窗口保护） */
 void cat1_skt_udp_set_recv_allow(uint8_t allow);
+
+
+/* ---- RC-HS1 绑定握手：模组在电期间的抽查（独立 AT 事务） ---- */
+
+/** @return 1 = 有握手探测事务正在进行（bridge 用 cat1_modem_step 推进） */
+uint8_t cat1_skt_udp_rchs_probe_active(void);
+
+/** 发起一次握手探测：1=已发起；0=当前不可用（忙/未就绪） */
+int cat1_skt_udp_rchs_probe_start(void);
+
+/** 探测事务结束：mr 为 cat1_modem_step 的结果；返回 1=握手通过 */
+uint8_t cat1_skt_udp_rchs_probe_finish(cat1_modem_result_t mr);
 
 /** @brief  setup 失败后重置，以便重试 */
 void cat1_skt_udp_setup_reset(void);

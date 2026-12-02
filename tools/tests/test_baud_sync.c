@@ -1,5 +1,7 @@
 #include "mock_merge.h"
 #include <windows.h>
+#define RCHS_ENFORCE 0u   /* 老用例不涉及绑定握手 */
+#include "rc_hs.c"
 #include "cat1_skt_udp.c"
 static uint32_t uart_baud=115200,modem_baud,start_time,ready_delay,rx_due;
 static char rx[128];static unsigned rx_pos,rx_len,probes,ipr,normal,mode,garbage;

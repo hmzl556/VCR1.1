@@ -21,6 +21,7 @@ LR_IROM1 0x01004000 0x00037000    {    ; APP1 @ 0x01004000, 220KB
     app_voice_ctrl.o (+ZI +RW)
     ble_gap.o (+ZI +RW)
     udp_ota.o (+ZI +RW)
+    rc_hs.o (+ZI +RW)          ; 绑定握手：RNG/去重环约 60B，放 IRAM0 余量
   }
   RW_IRAM1 0x20004000 0x00007BE0  {    ; stop before crash record @ BBE0
    .ANY (+RW,+ZI,IRAM1)

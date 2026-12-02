@@ -20,6 +20,7 @@
 #include "ble_bas.h"
 #include "upg_proto.h"      /* 键值下载协议状态机（独占会话内运行） */
 #include "bat_adc.h"
+#include "rc_hs.h"           /* RC-HS1 绑定握手：锁定态 */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "pwr.h"            /* PWR_EnterSTANDBYMode */
@@ -32,9 +33,67 @@ extern volatile uint16_t key_receive;
  * @brief  BLE 任务入口函数，负责处理 BLE 相关的事件和状态
  * @param  pvParameters 任务参数
  */
+/**
+ * @brief 绑定握手锁定态循环：停广播/停上报，LED1/LED2 交替闪，长按任意键 >=2s 重试一次
+ * @note  按键扫描仍在跑（app_keyscan_any_pressed 直接读硬件），但不上报任何按键
+ */
+static void task_ble_lock_loop(void)
+{
+	uint32_t led_ms = 0u;
+	uint32_t press_ms = 0u;
+	uint8_t  led2 = 0u;
+
+	co_printf("[RCHS] LOCKED: adv off, long-press >= 2s to retry\r\n");
+	if (bleAdvStat == 0xa6U) {
+		(void)ble_adv_stop();
+	}
+	CLRLED1;
+	CLRLED2;
+
+	for (;;) {
+		IWDG_ReloadKey();
+		cs_schedule();
+		ble_gap_process_disconnect_pending();
+
+		if ((uint32_t)(app_now_ms() - led_ms) >= 300u) {
+			led_ms = app_now_ms();
+			led2 = (uint8_t)(led2 ^ 1u);
+			if (led2 != 0u) { SETLED1; CLRLED2; } else { CLRLED1; SETLED2; }
+		}
+
+		if (app_keyscan_any_pressed()) {
+			if (press_ms == 0u) {
+				press_ms = app_now_ms();
+			} else if ((uint32_t)(app_now_ms() - press_ms) >= 2000u) {
+				press_ms = 0u;
+				if (rc_hs_request_lock_retry(app_now_ms()) != 0u) {
+					co_printf("[RCHS] retry requested (long press)\r\n");
+				}
+			}
+		} else {
+			press_ms = 0u;
+		}
+
+		rc_cat1_poll();     /* 消费重试请求：上电模组并走一次握手 */
+		if (rc_hs_is_locked() == 0u) {
+			CLRLED1;
+			CLRLED2;
+			co_printf("[RCHS] unlocked, resume normal work\r\n");
+			if (bleAdvStat == 0xa6U) {
+				(void)myBleStartAdv();
+			}
+			return;
+		}
+		taskYIELD();
+	}
+}
 void task_ble_entry(void *pvParameters)
 {
 	(void)pvParameters;
+
+	if (rc_hs_is_locked() != 0u) {
+		task_ble_lock_loop();
+	}
 
 	for (;;) {
 		/*

@@ -9,6 +9,7 @@
 #include "co_printf.h"
 #include "br_timer.h"
 #include "cat1_time_sync.h"
+#include "rc_hs.h"
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -29,6 +30,8 @@ typedef enum {
 typedef enum {
 	SETUP_PHASE_IDLE = 0,
 	SETUP_PHASE_CSCON,
+	SETUP_PHASE_RCHS_PENDING,   /* RC-HS1 绑定握手：准备发挑战 */
+	SETUP_PHASE_RCHS,           /* RC-HS1 绑定握手：等应答 */
 	SETUP_PHASE_CEREG,
 	SETUP_PHASE_CSQ,
 	SETUP_PHASE_ICCID_PENDING,
@@ -48,6 +51,7 @@ typedef enum {
 	SETUP_PHASE_CREATE,
 	SETUP_PHASE_ECSONMI_PENDING,
 	SETUP_PHASE_ECSONMI,
+	SETUP_PHASE_AUTH_FAIL,      /* 绑定握手失败：交给 bridge 走复位/锁定 */
 	SETUP_PHASE_DONE,
 	SETUP_PHASE_FAIL,
 } setup_phase_t;
@@ -100,6 +104,8 @@ static uint8_t           s_socket_gone_event;  /* CME 406 等：本地 sock 已�
 static unsigned          s_at_line_len;
 
 static setup_phase_t s_setup_phase;
+static uint8_t  s_rchs_try;                        /* 本次 setup 内握手已尝试次数 */
+static uint8_t  s_rchs_nonce[RCHS_NONCE_LEN];       /* 本次挑战（用于校验应答） */
 static uint32_t      s_cgatt_wait_start_ms; /* 首次 CGATT=0 时刻；0=未进入等待 */
 static uint32_t      s_cgatt_next_ms;       /* 下次允许发 CGATT? 的时刻 */
 
@@ -1307,6 +1313,72 @@ static int cat1_setup_parse_ecsocr_id(void)
 	return -1;
 }
 
+/**
+ * @brief 从 "+RCHS: <resp>" 行解析出 8 字节应答
+ * @note  只取冒号后固定 16 个十六进制字符，避免行尾 CR/LF 让整串解析失败
+ * @return 1=解析成功
+ */
+static uint8_t cat1_rchs_parse_resp(const char *rsp, uint8_t out[RCHS_RESP_LEN])
+{
+	const char *p = strstr(rsp, "+RCHS:");
+	char hex[RCHS_RESP_HEX_LEN + 1u];
+
+	if (p == NULL) {
+		return 0u;
+	}
+	p += 6;                              /* 跳过 "+RCHS:" */
+	while (*p == ' ' || *p == '\t') {
+		p++;
+	}
+	strncpy(hex, p, RCHS_RESP_HEX_LEN);
+	hex[RCHS_RESP_HEX_LEN] = '\0';
+	return (rc_hs_hex_decode(hex, out, RCHS_RESP_LEN) == (int)RCHS_RESP_LEN) ? 1u : 0u;
+}
+
+/* ---------------- RC-HS1 绑定握手（协议见 docs/RC-HS1绑定握手） ---------------- */
+
+/** 发一次挑战：AT+RCHS=<key_id>,<nonce16hex> */
+static int cat1_setup_issue_rchs(void)
+{
+	char hex[RCHS_NONCE_HEX_LEN + 1u];
+
+	rc_hs_nonce(s_rchs_nonce);
+	rc_hs_hex_encode(s_rchs_nonce, RCHS_NONCE_LEN, hex);
+	snprintf(s_modem_line, sizeof(s_modem_line), "AT+RCHS=%u,%s",
+	         (unsigned)RCHS_KEY_ID, hex);
+	cat1_send_at_line(s_modem_line);
+	cat1_modem_begin_wait(s_modem_rsp, (unsigned)sizeof(s_modem_rsp), 1u, 0u);
+	s_at_total_wait_ms = RCHS_TIMEOUT_MS;
+	s_setup_phase = SETUP_PHASE_RCHS;
+	return CAT1_SETUP_BUSY;
+}
+
+/** 处理一次握手应答：通过则继续 CSCON 之后的流程，否则重试或判失败 */
+static void cat1_setup_on_rchs_done(uint8_t ok)
+{
+	uint8_t resp[RCHS_RESP_LEN];
+	uint8_t got = 0u;
+
+	if (ok != 0u) {
+		got = cat1_rchs_parse_resp(s_modem_rsp, resp);
+	}
+	if (got != 0u && rc_hs_verify((uint8_t)RCHS_KEY_ID, s_rchs_nonce, resp) != 0u) {
+		co_printf("[RC   ] handshake OK (key %u)\r\n", (unsigned)RCHS_KEY_ID);
+		s_rchs_try = 0u;
+		s_setup_phase = SETUP_PHASE_CEREG;
+		return;
+	}
+
+	s_rchs_try++;
+	co_printf("[RC   ] handshake fail %u/%u\r\n",
+	          (unsigned)s_rchs_try, (unsigned)RCHS_RETRY_MAX);
+	if (s_rchs_try < RCHS_RETRY_MAX) {
+		s_setup_phase = SETUP_PHASE_RCHS_PENDING;
+	} else {
+		co_printf("[RC   ] handshake rejected, auth fail\r\n");
+		s_setup_phase = SETUP_PHASE_AUTH_FAIL;
+	}
+}
 static int cat1_setup_issue_cscon(void)
 {
 	strncpy(s_modem_line, "AT+CSCON=1", sizeof(s_modem_line) - 1u);
@@ -1496,7 +1568,9 @@ static void cat1_setup_on_diag_done(setup_phase_t phase, uint8_t ok)
 	switch (phase) {
 	case SETUP_PHASE_CSCON:
 		cat1_setup_log_rsp("AT+CSCON=1");
-		s_setup_phase = SETUP_PHASE_CEREG;
+		/* CSCON 已证明串口可用，再做绑定握手；关闭总开关时直接跳过 */
+		s_setup_phase = (RCHS_ENFORCE != 0u) ? SETUP_PHASE_RCHS_PENDING
+		                                        : SETUP_PHASE_CEREG;
 		break;
 	case SETUP_PHASE_CEREG:
 		cat1_setup_log_rsp("AT+CEREG=0");
@@ -1551,6 +1625,9 @@ int cat1_skt_udp_setup_step(void)
 	if (s_setup_phase == SETUP_PHASE_FAIL) {
 		return CAT1_SETUP_FAIL;
 	}
+	if (s_setup_phase == SETUP_PHASE_AUTH_FAIL) {
+		return CAT1_SETUP_AUTH_FAIL;
+	}
 
     if (s_baud_phase != BAUD_SYNC_INIT && s_baud_phase != BAUD_SYNC_DONE) {
         int baud_rc = cat1_baud_sync_step();
@@ -1563,6 +1640,10 @@ int cat1_skt_udp_setup_step(void)
 	if (cat1_modem_is_busy() != 0u) {
 		mr = cat1_modem_step();
 		if (mr == CAT1_MODEM_BUSY) {
+			return CAT1_SETUP_BUSY;
+		}
+		if (s_setup_phase == SETUP_PHASE_RCHS) {
+			cat1_setup_on_rchs_done((mr == CAT1_MODEM_OK) ? 1u : 0u);
 			return CAT1_SETUP_BUSY;
 		}
         if (mr == CAT1_MODEM_FAIL && s_setup_phase == SETUP_PHASE_CSCON &&
@@ -1662,6 +1743,9 @@ int cat1_skt_udp_setup_step(void)
 	if (s_setup_phase == SETUP_PHASE_IDLE) {
 		return cat1_setup_issue_cscon();
 	}
+	if (s_setup_phase == SETUP_PHASE_RCHS_PENDING) {
+		return cat1_setup_issue_rchs();
+	}
 	if (s_setup_phase == SETUP_PHASE_CEREG) {
 		return cat1_setup_issue_cereg();
 	}
@@ -1708,6 +1792,50 @@ int cat1_skt_udp_setup_step(void)
 	}
 
 	return CAT1_SETUP_BUSY;
+}
+
+/* ---- RC-HS1 绑定握手：模组在电期间的抽查（独立 AT 事务） ---- */
+
+static uint8_t s_rchs_probe_active;
+
+uint8_t cat1_skt_udp_rchs_probe_active(void)
+{
+	return s_rchs_probe_active;
+}
+
+int cat1_skt_udp_rchs_probe_start(void)
+{
+	char hex[RCHS_NONCE_HEX_LEN + 1u];
+
+	if (s_rchs_probe_active != 0u || s_at_active != 0u ||
+	    s_setup_phase != SETUP_PHASE_DONE) {
+		return 0;
+	}
+	rc_hs_nonce(s_rchs_nonce);
+	rc_hs_hex_encode(s_rchs_nonce, RCHS_NONCE_LEN, hex);
+	snprintf(s_modem_line, sizeof(s_modem_line), "AT+RCHS=%u,%s",
+	         (unsigned)RCHS_KEY_ID, hex);
+	cat1_send_at_line(s_modem_line);
+	cat1_modem_begin_wait(s_modem_rsp, (unsigned)sizeof(s_modem_rsp), 1u, 0u);
+	s_at_total_wait_ms = RCHS_TIMEOUT_MS;
+	s_rchs_probe_active = 1u;
+	return 1;
+}
+
+uint8_t cat1_skt_udp_rchs_probe_finish(cat1_modem_result_t mr)
+{
+	uint8_t resp[RCHS_RESP_LEN];
+	const char *p;
+	uint8_t ok = 0u;
+
+	if (s_rchs_probe_active == 0u) {
+		return 1u;
+	}
+	s_rchs_probe_active = 0u;
+	if (mr == CAT1_MODEM_OK && cat1_rchs_parse_resp(s_modem_rsp, resp) != 0u) {
+		ok = rc_hs_verify((uint8_t)RCHS_KEY_ID, s_rchs_nonce, resp);
+	}
+	return ok;
 }
 
 cat1_modem_result_t cat1_skt_udp_send_begin(const uint8_t *payload, uint16_t len)
@@ -1794,6 +1922,7 @@ void cat1_skt_udp_setup_reset(void)
 		s_cgatt_wait_start_ms = 0u;
 		s_cgatt_next_ms = 0u;
 		s_socket_gone_event = 0u;
+		s_rchs_try = 0u;
 	}
 }
 
