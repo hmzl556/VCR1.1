@@ -1289,6 +1289,17 @@ void rc_cat1_power_up(void)
 	uint16_t saved_pending_tlv_len  = s_pending_tlv_len;
 	uint32_t saved_pending_pack_idx = s_pending_pack_index;
 
+	/* 电池已到 LDO 压差下限：4G 的 2A 峰值会把供电拉塌（现场表现为
+	 * [RST] PIN 复位）。此时放弃 CAT1 联网，只保留红外/蓝牙按键功能。 */
+	if (bat_is_critical() != 0u) {
+		co_printf("[RC   ] CAT1 power ON refused: battery critical\r\n");
+		s_pending_tlv        = 0u;
+		s_manual_tag01_pending = 0u;
+		s_pending_tlv_len    = 0u;
+		s_pending_pack_index = 0u;
+		return;
+	}
+
 	co_printf("[RC   ] CAT1 power ON\r\n");
 	LTE_EN_ON();
 	rc_cat1_init();

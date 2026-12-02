@@ -185,6 +185,19 @@ bool ir_send_key(uint8_t key)
     return true;
 }
 
+bool ir_send_low_battery(void)
+{
+    s_repeat_key = 0u;
+    /* 复用 TX_RC6 通道：frame 由歌华 RC6（机顶盒用户码）生成，
+     * key 传 0 表示不是物理按键，不参与长按重复。 */
+    if (!enqueue(0u, 0xC3u, 0u, TX_RC6)) {
+        IR_LOG("[IR] low-battery 0xC3 not queued\r\n");
+        return false;
+    }
+    IR_LOG("[IR] low-battery rc6 cmd=0xC3 sent (type=irstb)\r\n");
+    return true;
+}
+
 bool ir_send_key_tv(uint8_t key)
 {
     uint8_t cmd;

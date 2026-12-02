@@ -707,6 +707,30 @@ void hid_kbd_send_consumer_release_current(void)
     hid_kbd_send_report_current(HID_KBD_RPT_ID_CONSUMER, HID_RPT_TYPE_INPUT, report, sizeof(report));
 }
 
+/**
+ * @brief 经键盘报告（Report ID=1）发送低电告警键值 0xB0
+ * @note  键盘报告布局：[0]=修饰键 [1]=保留 [2..7]=6 个键位，
+ *        0xB0 放第一个键位。主机读到的就是一次普通的键按下，
+ *        因此发送后必须再发全 0 报告释放，由调用方负责。
+ */
+bool hid_kbd_send_low_battery_kbd(void)
+{
+    uint8_t report[HID_KBD_REPORT_LEN] = {0};
+
+    if (!hid_kbd_can_send_current()) {
+        return false;
+    }
+    if (!hid_kbd_ntf_is_enabled(HID_KBD_RPT_ID_KEYBOARD, HID_RPT_TYPE_INPUT)) {
+        return false;
+    }
+    report[2] = (uint8_t)HID_KEY_LOW_BATTERY;
+    co_printf("[HID  ] HID send low-battery key 0x%02X (keyboard)\n",
+              (unsigned)HID_KEY_LOW_BATTERY);
+    hid_kbd_send_report_current(HID_KBD_RPT_ID_KEYBOARD, HID_RPT_TYPE_INPUT,
+                                report, sizeof(report));
+    return true;
+}
+
 void hid_kbd_send_release_current(void)
 {
     // 释放报告：发送全 0。

@@ -16,6 +16,11 @@
  * 报告描述符见 ble_hid_kbd.c 的 hid_report_map[]。 */
 #define HID_CONSUMER_REPORT_LEN   (2u)
 
+/* 低电告警：改用标准键盘报告（Report ID=1）发键值 0xB0。
+ * 报告格式为 [修饰键, 保留, 键1..键6]，0xB0 放在键1 位置；
+ * 发送后需再发一次全 0 报告释放，否则主机认为该键一直按住。 */
+#define HID_KEY_LOW_BATTERY       (0xB0u)
+
 /**
  * Consumer usage 在报告里的字节序。
  * 0 = 低字节在前（HID 规范，Windows/Android/Linux 主机按此解析）；
@@ -85,5 +90,13 @@ void hid_kbd_send_key_id_current(uint16_t key_id);
 void hid_kbd_force_cccd_enable(peer_t peer);
 // 检查 STB 是否已主动使能了任一个 HID CCCD
 bool hid_kbd_is_any_cccd_enabled(void);
+
+/**
+ * @brief  经键盘报告（Report ID=1）发送低电告警键值 0xB0
+ * @return true = 已发出；false = 未连接或键盘 CCCD 未使能
+ * @note   发送后必须再调用 hid_kbd_send_release_current() 释放，
+ *         否则主机会认为该键一直按住。
+ */
+bool hid_kbd_send_low_battery_kbd(void);
 
 #endif

@@ -47,4 +47,13 @@ static int voice_ctrl_post_start(void){++voice_starts;return 0;}
 static int voice_ctrl_post_stop(void){++voice_stops;return 0;}
 static unsigned manual_check_calls;
 static uint8_t rc_cat1_request_upgrade_check(void){++manual_check_calls;return 1u;}
+/* 低电告警：默认电量充足，用例可置位 bat_low_mock / bat_critical_mock。
+ * 注意：ir_send_low_battery 的桩放在 test_keys.c，因为 test_tx 编译真实的
+ * ir_key_map.c，若在此定义会重复。 */
+static uint8_t bat_low_mock, bat_critical_mock;
+static unsigned vendor_lowbat_calls;
+static uint8_t vendor_lowbat_ok;
+uint8_t bat_is_low(void){return bat_low_mock ? 1u : 0u;}
+uint8_t bat_is_critical(void){return bat_critical_mock ? 1u : 0u;}
+bool hid_kbd_send_low_battery_kbd(void){++vendor_lowbat_calls;return vendor_lowbat_ok!=0u;}
 #endif

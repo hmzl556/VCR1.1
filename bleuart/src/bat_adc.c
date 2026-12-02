@@ -15,10 +15,21 @@
 #define BAT_DIV_NUM           2470U
 #define BAT_DIV_DEN           470U
 
-/* 线性映射：3.3V=0%，4.2V=100% */
-#define BAT_MV_EMPTY          3300U
+/* 线性映射：3.45V=0%，4.2V=100%
+ * 下限取 3450mV 而不是 3300mV：MCU 由 XC6201（压差 0.16V）供 3.3V，
+ * 输入低于约 3.46V 时 LDO 失稳压，3.3V 以下没有可用容量。 */
+#define BAT_MV_EMPTY          3450U
 #define BAT_MV_FULL           4200U
 #define BAT_MV_SPAN           (BAT_MV_FULL - BAT_MV_EMPTY)
+
+/* 低电告警 / 临界阈值（见 docs/控制目标-...记录.md 与低电量提示方案）
+ * 3600mV ≈ 锂电剩 20%，与客户 2×AAA 在 2.4V 告警的意图等效；
+ * 3450mV 为 LDO 压差下限，低于此停止给 CAT1 上电，避免 2A 峰值拉塌供电。 */
+#define BAT_MV_LOW            3600U
+#define BAT_MV_CRITICAL       3450U
+/* 由上面两个电压换算出的百分比阈值（3.45~4.20V 线性） */
+#define BAT_LEVEL_LOW_PCT     20U
+#define BAT_LEVEL_CRITICAL_PCT 0U
 
 #define BAT_SAMPLE_COUNT      8U          /* 连续采样次数，用于平均抑噪 */
 #define BAT_ADC_DONE_TIMEOUT  100000U     /* 单次转换完成等待上限 */
@@ -130,6 +141,18 @@ uint8_t bat_get_cached_level(void)
 uint8_t bat_get_level_percent(void)
 {
     return bat_get_cached_level();
+}
+
+/* 低电判定：直接用缓存百分比，避免为了省电再触一次 ADC。
+ * 3.45~4.20V 线性映射下 20% 对应 3600mV、0% 对应 3450mV。 */
+uint8_t bat_is_low(void)
+{
+    return (bat_get_cached_level() <= BAT_LEVEL_LOW_PCT) ? 1u : 0u;
+}
+
+uint8_t bat_is_critical(void)
+{
+    return (bat_get_cached_level() <= BAT_LEVEL_CRITICAL_PCT) ? 1u : 0u;
 }
 
 /* Called on modem reset/power transitions, including deep-sleep wake.

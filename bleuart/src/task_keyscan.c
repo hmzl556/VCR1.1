@@ -26,6 +26,7 @@
 #include "upg_session.h"    /* upg_session_busy — 键值下载会话中禁改存储 */
 #include "upg_store.h"      /* upg_store_erase_all — 恢复出厂清键值覆盖层 */
 #include "flash_layout.h"   /* CTRL_TARGET_* — APP 下发的控制目标 */
+#include "bat_adc.h"        /* bat_is_low — 低电告警判定 */
 
 /* OTA owns LED1 red for the whole session, including pause/retry.
  * Preserve key handling; only suppress this module's ordinary LED writes. */
@@ -164,6 +165,93 @@ static void keyscan_led_key_press(void)
     } else {
         CLRLED2;
         task_keyscan_red_led(true);
+    }
+}
+
+/* ====== 低电告警（歌华 V2.5 第 12 章）======
+ * 按下时读缓存判定并挂起，按键照常生效；释放后发告警 + 闪灯 3 次，然后休眠。
+ * 一次上电只告警一次（换电池或重启后重新计）。
+ *   蓝牙已连接 → 厂商自定义报告 Report ID=3，键值 0xB0，蓝灯闪
+ *   蓝牙未连接 → 红外 RC6 0xC3，红灯闪
+ * 闪灯为非阻塞状态机：core 在空闲态会清红灯，所以每轮都要按当前相位回写。 */
+#define LOW_BAT_BLINK_HALF_MS     250U   /* 亮/灭各 250ms，一次约 0.5s */
+#define LOW_BAT_BLINK_HALVES      6U     /* 3 次闪烁 = 6 个半周期 */
+
+#define LOW_BAT_FLAG_WARNED       0x01u
+#define LOW_BAT_FLAG_BLINK_BLUE   0x02u
+#define LOW_BAT_FLAG_KBD_HELD     0x04u   /* 键盘报告已按发 0xB0，待补发释放 */
+
+static bool     s_low_bat_pending;    /* 本次按键期间检测到低电 */
+static uint8_t  s_low_bat_flags;
+static uint8_t  s_low_bat_left;       /* 剩余半周期数，0=未在闪 */
+static uint32_t s_low_bat_blink_ms;
+
+/** @brief 按下时挂起；不改变按键本身的行为 */
+static void low_bat_check_on_press(void)
+{
+    if ((s_low_bat_flags & LOW_BAT_FLAG_WARNED) != 0u) {
+        return;
+    }
+    if (bat_is_low() != 0u) {
+        s_low_bat_pending = true;
+    }
+}
+
+/** @brief 释放后发告警并启动闪灯 */
+static void low_bat_start_warning(void)
+{
+    bool via_ble = false;
+
+    if (ble_gap_get_peer() != NULL) {
+        via_ble = hid_kbd_send_low_battery_kbd();
+    }
+    if (!via_ble) {
+        (void)ir_send_low_battery();
+    }
+    s_low_bat_flags |= LOW_BAT_FLAG_WARNED;
+    if (via_ble) {
+        /* 键盘报告的 0xB0 已按发，等第一次闪灯时补发释放报告 */
+        s_low_bat_flags |= LOW_BAT_FLAG_BLINK_BLUE | LOW_BAT_FLAG_KBD_HELD;
+    }
+    s_low_bat_left = LOW_BAT_BLINK_HALVES;
+    s_low_bat_blink_ms = app_now_ms();
+    CLRLED2;
+    task_keyscan_red_led(false);
+    co_printf("[BAT  ] low battery warn via %s\r\n", via_ble ? "BLE(0xB0 kbd)" : "IR(0xC3)");
+}
+
+/** @brief 主循环调用：非阻塞闪灯，3 次结束后休眠 */
+static void low_bat_blink_poll(uint32_t now_ms)
+{
+    if (s_low_bat_left == 0u) {
+        return;
+    }
+    if ((uint32_t)(now_ms - s_low_bat_blink_ms) >= LOW_BAT_BLINK_HALF_MS) {
+        s_low_bat_blink_ms = now_ms;
+        /* 第一个半周期补发键盘释放报告：0xB0 按住 250ms，避免主机认为卡键 */
+        if ((s_low_bat_flags & LOW_BAT_FLAG_KBD_HELD) != 0u) {
+            s_low_bat_flags &= (uint8_t)~LOW_BAT_FLAG_KBD_HELD;
+            hid_kbd_send_release_current();
+        }
+        --s_low_bat_left;
+        if (s_low_bat_left == 0u) {
+            CLRLED2;
+            task_keyscan_red_led(false);
+            co_printf("[BAT  ] low battery blink done, enter SLEEP\r\n");
+            pm_state_transition(PM_STATE_SLEEP);
+            return;
+        }
+    }
+    /* 每轮按当前相位回写：KEY_STATE_IDLE 分支会清红灯 */
+    if ((s_low_bat_left & 1u) != 0u) {
+        if ((s_low_bat_flags & LOW_BAT_FLAG_BLINK_BLUE) != 0u) {
+            SETLED2;
+        } else {
+            task_keyscan_red_led(true);
+        }
+    } else {
+        CLRLED2;
+        task_keyscan_red_led(false);
     }
 }
 
@@ -826,6 +914,7 @@ static void task_keyscan_process_core(void)
 				/* 按键确认灯：确认按下即点亮，不再等待路由结果 */
 				if (key_active != 0u) {
                     keyscan_led_key_press();
+                    low_bat_check_on_press();   /* 低电只挂起，不拦截按键 */
                 }
 
                 s_ir_key_routed = false;
@@ -1059,6 +1148,14 @@ static void task_keyscan_process_core(void)
 				}
 				CLRLED2;	
 				task_keyscan_red_led(false);								// 清除 LED2（蓝） 状态为 OFF
+				/* 低电告警：按键已正常生效，释放后才提示并休眠。
+				 * OTA/键值下载会话期间不打断。 */
+				if (s_low_bat_pending) {
+					s_low_bat_pending = false;
+					if (udp_ota_session_busy() == 0u && upg_session_busy() == 0u) {
+						low_bat_start_warning();
+					}
+				}
 				key_state = KEY_STATE_IDLE;
 				key_active = 0;
 				key_active_usage = 0;
@@ -1080,6 +1177,7 @@ void task_keyscan_process(void)
 {
     uint32_t now_ms;
     task_keyscan_process_core();
+    low_bat_blink_poll(app_now_ms());
     if (!s_menu_blue_active) return;
     if (udp_ota_session_busy() != 0u || factory_rst_state != FACTORY_RST_IDLE ||
         !combo_key_is_idle() || s_ir_learn_mode != IR_LEARN_MODE_OFF) {

@@ -22,6 +22,9 @@ uint8_t ir_learn_get_target(void){return (uint8_t)last_target;}
 bool ir_wave_store_clear(void){return clear_ok;}
 bool ir_send_key(uint8_t k){last_ir_key=k;++ir_presses;return !tx_fail;}
 bool ir_send_key_tv(uint8_t k){last_ir_key=k;++ir_presses;return !tx_fail;}
+/* 低电告警红外码桩（真实实现在 ir_key_map.c，test_tx 会编译它） */
+unsigned ir_lowbat_calls;
+bool ir_send_low_battery(void){++ir_lowbat_calls;return true;}
 void ir_tx_process(void){}
 void ir_tx_repeat(uint8_t k){(void)k;++ir_repeats;}
 void ir_tx_release(void){}
@@ -372,4 +375,46 @@ int main(void){unsigned i;
   assert(led1==0&&led2==0);
   ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
  }
- puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection PASS");return 0;}
+ /* 低电告警（歌华 V2.5 第12章）：按下照常生效，释放后发告警 + 闪灯 3 次 + 休眠。
+  * 蓝牙已连走厂商报告 0xB0（蓝灯），未连或未使能则回退红外 0xC3（红灯）。 */
+ {
+  unsigned t=270000, h, x, k;
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+  connected=true;vendor_lowbat_ok=1u;bat_low_mock=1u;
+  s_low_bat_flags=0;s_low_bat_left=0;s_low_bat_pending=false;
+  pm_value=PM_STATE_WORKING;
+  scan(t-200,0,0);scan(t-160,0,0);          /* 从 IDLE 起步 */
+  h=hid_presses;x=vendor_lowbat_calls;
+  scan(t,1u<<4,4);scan(t+20,1u<<4,0);
+  assert(hid_presses==h+1);                 /* 低电不拦截按键 */
+  assert(vendor_lowbat_calls==x);           /* 未释放前不告警 */
+  scan(t+30,1u<<4,0);scan(t+55,0,0);        /* 距上次按键事件 25ms ≥20ms，判定释放 */
+  assert(vendor_lowbat_calls==x+1);         /* 走 BLE 报告 */
+  /* 3 次闪烁 = 6 个半周期，亮/灭各 250ms；蓝灯 */
+  h=hid_releases;
+  for(k=1;k<=6;k++){
+   scan(t+55+250*k,0,0);
+   if(k==1) assert(hid_releases==h+1);      /* 第一个半周期补发键盘释放 */
+   if(k==6) assert(led2==0);               /* 结束熄灭 */
+   else assert(led2==((k&1u)?1:0));
+  }
+  assert(pm_value==PM_STATE_SLEEP);          /* 告警后休眠 */
+  assert(ir_lowbat_calls==0);                /* 未走红外 */
+  /* 同一次上电只告警一次 */
+  pm_value=PM_STATE_WORKING;x=vendor_lowbat_calls;
+  scan(t+3000,1u<<4,4);scan(t+3020,1u<<4,0);scan(t+3030,1u<<4,0);scan(t+3060,0,0);
+  assert(vendor_lowbat_calls==x&&s_low_bat_left==0);
+  /* 蓝牙发送失败 → 回退红外 0xC3，红灯闪 */
+  s_low_bat_flags=0;s_low_bat_left=0;s_low_bat_pending=false;
+  vendor_lowbat_ok=0u;x=ir_lowbat_calls;led1=0;led2=0;
+  pm_value=PM_STATE_WORKING;
+  scan(t+4000,1u<<4,4);scan(t+4020,1u<<4,0);scan(t+4030,1u<<4,0);scan(t+4055,0,0);
+  assert(ir_lowbat_calls==x+1);              /* 回退红外 */
+  scan(t+4055+250,0,0);assert(led1==1&&led2==0);   /* 红灯闪 */
+  scan(t+4055+500,0,0);assert(led1==0);
+  for(k=3;k<=6;k++)scan(t+4055+250*k,0,0);
+  assert(pm_value==PM_STATE_SLEEP&&led1==0);
+  bat_low_mock=0;vendor_lowbat_ok=1u;
+ }
+ puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection, low-battery warn BLE/IR + 3 blinks + sleep PASS");return 0;}

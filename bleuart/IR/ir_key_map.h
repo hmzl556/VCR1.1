@@ -148,6 +148,13 @@ bool ir_send_key(uint8_t key);
  *         语音键不参与。
  */
 bool ir_send_key_tv(uint8_t key);
+
+/**
+ * @brief  发送低电告警红外码（歌华 RC6 命令 0xC3，机顶盒用户码）
+ * @return true = 已入队；false = 队列满或 OTA/学习/下载占用
+ * @note   载荷与普通按键无关，不参与长按重复；发完由调用方负责休眠。
+ */
+bool ir_send_low_battery(void);
 /** Service pending frames in BLE task; repeat only a successfully sent held key. */
 void ir_tx_process(void);
 void ir_tx_repeat(uint8_t key);
