@@ -164,7 +164,7 @@ static void rc_hs_rng_step(void)
     s_rng[3] = (s_rng[3] ^ (s_rng[3] >> 19)) ^ (t ^ (t >> 8));
 }
 
-/** nonce 的 32 位指纹（FNV-1a）：只用于"最近 N 个不重复"判断 */
+/** nonce 的 32 位指纹（FNV-1a）：只用于最近 N 个不重复的判断 */
 static uint32_t rc_hs_nonce_hash(const uint8_t n[RCHS_NONCE_LEN])
 {
     uint32_t h = 2166136261u;

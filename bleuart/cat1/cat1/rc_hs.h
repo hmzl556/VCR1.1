@@ -14,12 +14,12 @@
 
 /* ===================== 编译开关（默认值即量产值） ===================== */
 
-/** 握手总开关：0 = 整套机制旁路（代码保留），行为与加功能前一致 */
+/** 握手总开关：1 = 启用；0 = 整套机制旁路（代码保留），行为与加功能前一致。*/
 #ifndef RCHS_ENFORCE
-#define RCHS_ENFORCE                1u
+#define RCHS_ENFORCE                0u
 #endif
 
-/** 模组在电期间按间隔抽查：0 = 只保留"每次上电握一次" */
+/** 模组在电期间按间隔抽查：0 = 只保留每次上电握一次 */
 #ifndef RCHS_PERIODIC_ENABLE
 #define RCHS_PERIODIC_ENABLE        1u
 #endif
@@ -117,7 +117,7 @@ void rc_hs_fold(const uint8_t resp[RCHS_RESP_LEN]);
 
 /**
  * @brief 记录本次启动的复位原因（main.c 在清除 RCC->CTRLSTS 之前调用）
- * @param sw_auth_reset 1 = 上一次复位是"握手失败触发的软件复位"
+ * @param sw_auth_reset 1 = 上一次复位是握手失败触发的软件复位
  */
 void rc_hs_note_reset(uint8_t sw_auth_reset);
 
