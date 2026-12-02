@@ -111,4 +111,12 @@ uint32_t upg_flag_load(void);
 /** @brief 写入升级标志（先擦后写，掉电保持） */
 bool upg_flag_save(uint32_t flag);
 
+/* ---- 控制目标持久化（表 E.14 写指令配置 0x22 / 指令码 0x01） ---- */
+
+/** @brief 读取控制目标 1~4；无有效记录返回 CTRL_CFG_DEFAULT */
+uint8_t upg_ctrl_target_load(void);
+
+/** @brief 写入控制目标（先擦后写，掉电保持）；取值越界返回 false */
+bool upg_ctrl_target_save(uint8_t target);
+
 #endif /* _UPG_STORE_H_ */

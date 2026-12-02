@@ -233,4 +233,82 @@ int main(void){unsigned i;
    scan(223020,(1u<<15),15);assert(voice_starts==v);
    scan(223030,0,0);scan(223060,0,0);assert(voice_starts==v);}
  }
- puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit PASS");return 0;}
+ /* APP「控制模式」下发的控制目标：1~4 决定锁定与静默范围。
+  * 目标 1 = 电视+机顶盒（可切）、2 = 电视电源+机顶盒、3 = 仅机顶盒、4 = 仅电视机。 */
+ {
+  unsigned t=230000;
+  /* --- 目标 2：业务键不得切换模式，直播键仍发机顶盒 --- */
+  connected=true;ctrl_target_mock=2u;task_keyscan_set_ctrl_target(2u);
+  assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+  {unsigned h=hid_presses,ir=ir_presses;
+   scan(t,(1u<<3),3);scan(t+20,(1u<<3),0);assert(hid_presses==h&&ir_presses==ir); /* 电视业务静默 */
+   scan(t+30,0,0);scan(t+70,0,0);
+   scan(t+100,(1u<<2),2);scan(t+120,(1u<<2),0);                                  /* 直播不切换 */
+   assert(hid_presses==h+1&&last_hid_key==2&&ir_presses==ir);
+   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+   scan(t+130,0,0);scan(t+170,0,0);}
+  /* 电视电源键在目标 2 仍发电视红外 */
+  {unsigned ir=ir_presses;scan(t+200,2,1);scan(t+220,2,0);scan(t+230,0,0);scan(t+260,0,0);
+   assert(ir_presses==ir+1&&last_ir_key==1);}
+  /* task_keyscan_set_control_mode 在锁定目标下必须被忽略 */
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_TV);
+  assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+  /* --- 目标 3：仅机顶盒，电视电源键与电视业务键均静默 --- */
+  t=235000;connected=true;ctrl_target_mock=3u;task_keyscan_set_ctrl_target(3u);
+  {unsigned ir=ir_presses,h=hid_presses;
+   scan(t,2,1);scan(t+20,2,0);assert(led1==0);                    /* 按下不给红灯 */
+   scan(t+30,0,0);scan(t+60,0,0);assert(ir_presses==ir);          /* 松开不发码 */
+   scan(t+100,(1u<<3),3);scan(t+120,(1u<<3),0);
+   assert(hid_presses==h&&ir_presses==ir);                        /* 电视业务静默 */
+   scan(t+130,0,0);scan(t+170,0,0);
+   /* 长按电视电源仍可进学习（学习入口不受控制目标影响） */
+   scan(t+200,2,1);scan(t+240,2,0);      /* 消抖完成，进入 PRESSED */
+   scan(t+5300,2,0);                     /* 长按 5s 触发学习入口 */
+   assert(s_ir_learn_mode==IR_LEARN_MODE_WAIT_KEY);
+   scan(t+5310,0,0);
+   s_ir_learn_mode=IR_LEARN_MODE_OFF;s_ir_learn_led_ts_ms=t+5310;
+   scan(t+5400,(1u<<15),15);scan(t+5420,(1u<<15),0);scan(t+5500,(1u<<15),0);
+   scan(t+5510,0,0);scan(t+5560,0,0);
+   /* 机顶盒电源键照常 */
+   h=hid_presses;scan(t+5600,(1u<<18),18);scan(t+5620,(1u<<18),0);
+   assert(hid_presses==h+1);scan(t+5630,0,0);scan(t+5670,0,0);}
+  /* --- 目标 4：仅电视机，机顶盒侧静默、频道键改发电视码 --- */
+  t=241000;connected=true;ctrl_target_mock=4u;task_keyscan_set_ctrl_target(4u);
+  assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_TV);
+  {unsigned ir=ir_presses,h=hid_presses;
+   scan(t,(1u<<18),18);scan(t+20,(1u<<18),0);assert(hid_presses==h&&ir_presses==ir); /* 机顶盒电源静默 */
+   scan(t+30,0,0);scan(t+70,0,0);
+   scan(t+100,(1u<<2),2);scan(t+120,(1u<<2),0);assert(hid_presses==h&&ir_presses==ir); /* 直播静默 */
+   scan(t+130,0,0);scan(t+170,0,0);
+   scan(t+200,(1u<<3),3);scan(t+220,(1u<<3),0);assert(hid_presses==h&&ir_presses==ir); /* 电视业务静默 */
+   scan(t+230,0,0);scan(t+270,0,0);
+   /* 频道+ 改发电视红外，不走 HID */
+   scan(t+300,(1u<<11),11);scan(t+320,(1u<<11),0);
+   assert(ir_presses==ir+1&&last_ir_key==11&&hid_presses==h);
+   scan(t+330,0,0);scan(t+370,0,0);
+   /* 电视电源键照常发电视红外 */
+   {unsigned i2=ir_presses;scan(t+400,2,1);scan(t+420,2,0);scan(t+430,0,0);scan(t+460,0,0);
+    assert(ir_presses==i2+1&&last_ir_key==1);}
+   /* 语音静默：电视无蓝牙链路且目标 4 不允许 */
+   {unsigned v=voice_starts;
+    scan(t+500,(1u<<15),15);scan(t+520,(1u<<15),0);scan(t+600,(1u<<15),0);
+    assert(voice_starts==v);scan(t+610,0,0);scan(t+660,0,0);}}
+  /* --- 目标 1：恢复默认可切换 --- */
+  t=246000;connected=true;ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  {unsigned h=hid_presses;
+   scan(t,(1u<<3),3);scan(t+20,(1u<<3),0);   /* 电视业务：切电视并发电视红外 */
+   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_TV);
+   scan(t+30,(1u<<3),0);scan(t+40,0,0);scan(t+70,0,0);
+   scan(t+100,(1u<<2),2);scan(t+120,(1u<<2),0);             /* 直播：切回机顶盒 */
+   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+   assert(hid_presses==h+1);
+   scan(t+130,(1u<<2),0);scan(t+140,0,0);scan(t+200,0,0);scan(t+220,0,0);}
+  /* 恢复出厂必须把控制目标清回默认 1 */
+  ctrl_target_mock=3u;ctrl_save_mock=0u;task_keyscan_set_ctrl_target(3u);
+  clear_ok=true;store_ok=true;
+  scan(250000,(1u<<8)|(1u<<14),0);scan(253000,(1u<<8)|(1u<<14),0);
+  scan(253010,0,0);scan(253020,1u<<4,4);
+  assert(ctrl_save_mock==1u&&ctrl_target_mock==1u);
+  assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+ }
+ puts("keys: POWER learning, held-entry suppression, 18 keys, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset PASS");return 0;}

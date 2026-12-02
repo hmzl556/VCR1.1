@@ -51,6 +51,9 @@ void ble_adv_start_by_bonding(void) { ++s_adv_restart; }
 int voice_ctrl_post_stop(void) { return 1; }
 void Audio_Pcm_Stop(void) {}
 volatile uint8_t g_audio_pcm_enabled = 1u;
+/* 控制目标生效回调（真实实现在 task_keyscan.c；本用例只验证落盘与回执） */
+uint8_t task_keyscan_ctrl_target_stub;
+void task_keyscan_set_ctrl_target(uint8_t target) { task_keyscan_ctrl_target_stub = target; }
 
 /* ---------------- 桩：Flash（覆盖层 A/B + 升级标志扇区用真数组模拟，其余地址返回 0xFF） ---------------- */
 static uint8_t s_keystore[2][4096];

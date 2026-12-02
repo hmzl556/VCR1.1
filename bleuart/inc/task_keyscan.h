@@ -85,6 +85,9 @@ void task_keyscan_reset_on_ble_disconnect(void);
 uint8_t task_keyscan_control_mode(void);
 /** @brief 切换双控模式（组合键与业务键使用） */
 void task_keyscan_set_control_mode(uint8_t mode);
+
+/** @brief 设置 APP 下发的控制目标 1~4（越界忽略）；锁定类目标同时复位易失模式 */
+void task_keyscan_set_ctrl_target(uint8_t target);
 #define TASK_KEYSCAN_MODE_STB 0U
 #define TASK_KEYSCAN_MODE_TV  1U
 

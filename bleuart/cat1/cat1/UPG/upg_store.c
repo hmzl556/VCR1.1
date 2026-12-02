@@ -555,3 +555,57 @@ bool upg_flag_save(uint32_t flag)
     co_printf("[UPG ] flag saved 0x%08X\r\n", (unsigned)flag);
     return true;
 }
+
+/* ---------------- 控制目标（独立扇区，APP 0x22 下发） ---------------- */
+typedef struct {
+    uint32_t magic;
+    uint8_t  target;       /* CTRL_TARGET_*（1~4） */
+    uint8_t  ver;
+    uint16_t reserved;
+    uint16_t crc;          /* 覆盖前 12 字节 */
+    uint16_t reserved2;
+} upg_ctrl_rec_t;
+
+uint8_t upg_ctrl_target_load(void)
+{
+    upg_ctrl_rec_t r;
+
+    if (Qflash_Read(FLASH_CTRL_CFG_START, (uint8_t *)&r, sizeof(r)) != FlashOperationSuccess) {
+        return CTRL_CFG_DEFAULT;
+    }
+    if (r.magic != CTRL_CFG_MAGIC || r.ver != CTRL_CFG_VER) {
+        return CTRL_CFG_DEFAULT;
+    }
+    if (r.crc != upg_crc16((const uint8_t *)&r, 12u, 0u)) {
+        return CTRL_CFG_DEFAULT;
+    }
+    if (r.target < CTRL_TARGET_TV_STB || r.target > CTRL_TARGET_TV_ONLY) {
+        return CTRL_CFG_DEFAULT;
+    }
+    return r.target;
+}
+
+bool upg_ctrl_target_save(uint8_t target)
+{
+    upg_ctrl_rec_t r;
+
+    if (target < CTRL_TARGET_TV_STB || target > CTRL_TARGET_TV_ONLY) {
+        return false;
+    }
+    memset(&r, 0, sizeof(r));
+    r.magic  = CTRL_CFG_MAGIC;
+    r.target = target;
+    r.ver    = CTRL_CFG_VER;
+    r.crc    = upg_crc16((const uint8_t *)&r, 12u, 0u);
+
+    if (Qflash_Erase_Sector(FLASH_CTRL_CFG_START) != FlashOperationSuccess) {
+        co_printf("[UPG ] ctrl erase fail\r\n");
+        return false;
+    }
+    if (!flash_write_span(FLASH_CTRL_CFG_START, (const uint8_t *)&r, sizeof(r))) {
+        co_printf("[UPG ] ctrl write fail\r\n");
+        return false;
+    }
+    co_printf("[UPG ] ctrl target saved %u\r\n", (unsigned)target);
+    return true;
+}

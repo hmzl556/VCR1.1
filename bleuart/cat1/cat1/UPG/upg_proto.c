@@ -20,7 +20,13 @@
 #include "ble_gap.h"
 #include "gmem.h"
 #include "co_printf.h"
+#include "flash_layout.h"   /* CTRL_TARGET_* — 控制目标取值定义 */
 #include <string.h>
+
+/* task_keyscan.c 提供：控制目标保存后立即生效。
+ * 此处单独声明而不 include task_keyscan.h，避免把 ir_learn 类型依赖带进协议层
+ * （主机测试只编译 upg_proto.c 时也会因缺 ir_learn.h 而失败）。 */
+void task_keyscan_set_ctrl_target(uint8_t target);
 
 #define UPG_CMD_HOST     0xF9u
 #define UPG_CMD_RC       0xFAu
@@ -355,9 +361,16 @@ static void on_write_cfg(const uint8_t *f, uint16_t len)
         return;
     }
     if (cmd == 0x01u && n >= 1u) {
+        /* 控制目标（表 E.14）：只置标志，擦扇区与回执在任务上下文完成，
+         * 与 flag_pending 同一套做法（GATT 回调里擦扇区会打乱连接间隔）。 */
+        if (f[4] < CTRL_TARGET_TV_STB || f[4] > CTRL_TARGET_TV_ONLY) {
+            send_result(UPG_OP_WRITE_CFG, UPG_RES_NO_DATA);
+            return;
+        }
         s->cfg_target = f[4];
         s->cfg_has = 1u;
-        co_printf("[UPG ] cfg target=%u (apply in P5)\r\n", (unsigned)s->cfg_target);
+        co_printf("[UPG ] cfg target=%u pending\r\n", (unsigned)s->cfg_target);
+        return;
     } else if (cmd == 0x02u) {
         co_printf("[UPG ] cfg live-key seq, n=%u (apply in P5)\r\n", (unsigned)n);
     } else {
@@ -575,6 +588,21 @@ static void poll_write(void)
         s->flag_pending = 0u;
         send_result(UPG_OP_SET_FLAG,
                     upg_flag_save(s->flag) ? UPG_RES_OK : UPG_RES_NO_DATA);
+        return;
+    }
+
+    /* 0b) 控制目标落盘（表 E.14 写指令配置 0x22/指令码 0x01）：
+     *     落盘成功后立即生效，无需重新连接或重启。 */
+    if (s->cfg_has != 0u) {
+        uint8_t target = s->cfg_target;
+
+        s->cfg_has = 0u;
+        if (upg_ctrl_target_save(target)) {
+            task_keyscan_set_ctrl_target(target);
+            send_result(UPG_OP_WRITE_CFG, UPG_RES_OK);
+        } else {
+            send_result(UPG_OP_WRITE_CFG, UPG_RES_NO_DATA);
+        }
         return;
     }
 
