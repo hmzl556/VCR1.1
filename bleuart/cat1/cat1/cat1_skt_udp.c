@@ -47,6 +47,7 @@ typedef enum {
 	SETUP_PHASE_CGPADDR,
 	SETUP_PHASE_CLOSE_PENDING,
 	SETUP_PHASE_CLOSE,
+	SETUP_PHASE_CREATE_QUIET,   /* ECSOCR 前静默：等 BAT_IN 回落电压恢复 */
 	SETUP_PHASE_CREATE_PENDING,
 	SETUP_PHASE_CREATE,
 	SETUP_PHASE_ECSONMI_PENDING,
@@ -108,6 +109,9 @@ static uint8_t  s_rchs_try;                        /* 本次 setup 内握手已�
 static uint8_t  s_rchs_nonce[RCHS_NONCE_LEN];       /* 本次挑战（用于校验应答） */
 static uint32_t      s_cgatt_wait_start_ms; /* 首次 CGATT=0 时刻；0=未进入等待 */
 static uint32_t      s_cgatt_next_ms;       /* 下次允许发 CGATT? 的时刻 */
+#if (CAT1_CREATE_QUIET_MS > 0u)
+static uint32_t      s_create_quiet_ms;     /* ECSOCR 静默期起点 */
+#endif
 
 /* Fallback only: start normal 115200 CSCON immediately after existing boot
  * delay. Enter this recovery path only if that first command has no valid
@@ -1608,7 +1612,14 @@ static void cat1_setup_on_diag_done(setup_phase_t phase, uint8_t ok)
 		if (ok != 0u) {
 			cat1_setup_log_rsp("AT+ECSOCL");
 		}
+#if (CAT1_CREATE_QUIET_MS > 0u)
+		s_create_quiet_ms = sdk_timer_get_current_ms();
+		co_printf("[CAT1 UDP] quiet %u ms before ECSOCR\r\n",
+		          (unsigned)CAT1_CREATE_QUIET_MS);
+		s_setup_phase = SETUP_PHASE_CREATE_QUIET;
+#else
 		s_setup_phase = SETUP_PHASE_CREATE_PENDING;
+#endif
 		break;
 	default:
 		break;
@@ -1784,6 +1795,14 @@ int cat1_skt_udp_setup_step(void)
 	if (s_setup_phase == SETUP_PHASE_CLOSE_PENDING) {
 		return cat1_setup_issue_close();
 	}
+#if (CAT1_CREATE_QUIET_MS > 0u)
+	if (s_setup_phase == SETUP_PHASE_CREATE_QUIET) {
+		if (cat1_ms_elapsed(s_create_quiet_ms) < (uint32_t)CAT1_CREATE_QUIET_MS) {
+			return CAT1_SETUP_BUSY;
+		}
+		s_setup_phase = SETUP_PHASE_CREATE_PENDING;
+	}
+#endif
 	if (s_setup_phase == SETUP_PHASE_CREATE_PENDING) {
 		return cat1_setup_issue_create();
 	}

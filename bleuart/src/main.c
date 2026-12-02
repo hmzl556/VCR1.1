@@ -198,6 +198,15 @@ int main(void)
 			/* 无论是否命中都清掉，避免下次上电误报上一次的现场 */
 			crash[0] = 0u;
 		}
+
+		/* 复位前运行时长：用于判断复位点是否因改动而移动 */
+		{
+			uint32_t up_ms = 0u;
+
+			if (rst_diag_take_uptime(&up_ms) == 0) {
+				co_printf("[RST ] last uptime=%u ms\r\n", (unsigned)up_ms);
+			}
+		}
 	}
 
 	RCC->CTRLSTS |= RCC_CTRLSTS_RMRSTF;        /* 清除残留复位标志          */

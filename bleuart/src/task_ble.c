@@ -237,6 +237,8 @@ void task_ble_entry(void *pvParameters)
 
 		/* Idempotent retry if the SDK timer table was temporarily full in a callback. */
         setSdkTimer(8U);
+		/* 复位前运行时长留档（供下次启动的 [RST] 诊断） */
+		rst_diag_save_uptime();
 		// IWDG 喂狗
 		IWDG_ReloadKey();
 		taskYIELD();

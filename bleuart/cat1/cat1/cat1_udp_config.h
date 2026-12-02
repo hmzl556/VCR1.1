@@ -21,6 +21,13 @@
 #define CAT1_ECSORF_READ_MAX    1024u              // AT+ECSORF 单次读取上限（手册 1–1400）
 #define CAT1_ECSONMI_LINE_MAX   32u                // +ECSONMI URC 拼行（与 AT/ECSORF 缓冲分离）
 
+/**
+ * ECSOCR（建 socket，触发 PDP 激活与首次射频发射）前的静默毫秒数。
+ * 静默期内不发任何 AT、不做大电流动作，让 BAT_IN 回落电压有时间恢复。
+ * 0 = 关闭（CLOSE 后立即 ECSOCR，保持原行为）。
+ */
+#define CAT1_CREATE_QUIET_MS    200u
+
 /** ECSORF 仅回 OK 无数据行时，短延时重读次数（+ECSONMI 仍有效，不清 pending） */
 #define CAT1_ECSORF_EMPTY_RETRY_MAX  5u
 /** 解析 mismatch（半包/脏行）后最多再试次数；再空则放弃，勿再走 empty 满次 */
