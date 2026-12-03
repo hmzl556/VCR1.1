@@ -599,6 +599,11 @@
               <FilePath>..\cat1\cat1\cat1_time_sync.c</FilePath>
             </File>
             <File>
+              <FileName>cat1_cellinfo.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\cat1\cat1\cat1_cellinfo.c</FilePath>
+            </File>
+            <File>
               <FileName>heartbeat.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\cat1\cat1\heartbeat.c</FilePath>
