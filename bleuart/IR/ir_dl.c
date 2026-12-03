@@ -19,48 +19,43 @@
 #include <string.h>
 
 /**
- * @brief 物理键 → 表 B.1 功能序号
- * @note  与 ir_key_map.h 的 ir_default_cmd_table 同源（那张表按 KEY1..18
- *        给出表 B.1 的红外键值，此处取其序号）。
- *          KEY1 电视机电源 0xDC→1   KEY2 静音 0x9C→16   KEY3 电视 0x88→3
- *          KEY4 确认 0xCE→5         KEY5 左 0x99→10     KEY6 右 0xC1→11
- *          KEY7 下 0xD2→9           KEY8 主页 0x88→4    KEY9 返回 0x95→6
- *          KEY10 菜单 0x82→7        KEY11 频道+ 0x85→18 KEY12 音量+ 0x80→14
- *          KEY13 频道- 0x86→19      KEY14 音量- 0x81→15 KEY15 语音 0xE5→13
- *          KEY16 上 0xCA→8          KEY17 回看 0x37→20  KEY18 机顶盒电源→1
+ * @brief 物理键号 → 表 B.1 功能序号
+ * @note  下标即原理图丝印号（与 app_keyscan.h 的 keyscan_map、task_keyscan.h
+ *        的语义别名同一套编号）。文件里的映射表按表 B.1 序号组织，所以这里
+ *        只做「丝印号 → 序号」的一次转换。
  */
 static const uint8_t s_key_no[IR_KEY_COUNT + 1u] =
 {
-    0u,   /* [0]  未用 */
-    1u,   /* [1]  KEY1  电视机电源   */
-    2u,   /* [2]  KEY2  直播业务（目标形态取消静音键，见 task_keyscan.h） */
-    3u,   /* [3]  KEY3  电视机业务   */
-    5u,   /* [4]  KEY4  确认         */
-    10u,  /* [5]  KEY5  左           */
-    11u,  /* [6]  KEY6  右           */
-    9u,   /* [7]  KEY7  下           */
-    4u,   /* [8]  KEY8  主页         */
-    6u,   /* [9]  KEY9  返回         */
-    7u,   /* [10] KEY10 菜单         */
-    18u,  /* [11] KEY11 频道+        */
-    14u,  /* [12] KEY12 音量+        */
-    19u,  /* [13] KEY13 频道-        */
-    15u,  /* [14] KEY14 音量-        */
-    13u,  /* [15] KEY15 语音         */
-    8u,   /* [16] KEY16 上           */
-    20u,  /* [17] KEY17 回看         */
-    1u,   /* [18] KEY18 机顶盒电源   */
-    16u,  /* [19] KEY19 静音（v1.3 原理图丝印误写为"点播"，实物功能为静音） */
-    21u,  /* [20] KEY20 数字1        */
-    22u,  /* [21] KEY21 数字2        */
-    23u,  /* [22] KEY22 数字3        */
-    24u,  /* [23] KEY23 数字4        */
-    25u,  /* [24] KEY24 数字5        */
-    26u,  /* [25] KEY25 数字6        */
-    27u,  /* [26] KEY26 数字7        */
-    28u,  /* [27] KEY27 数字8        */
-    29u,  /* [28] KEY28 数字9        */
-    30u,  /* [29] KEY29 数字0        */
+    0u,   /* [0]  未用          */
+    1u,   /* [1]  K1  电视机电源 */
+    1u,   /* [2]  K2  机顶盒电源 */
+    5u,   /* [3]  K3  确定       */
+    19u,  /* [4]  K4  频道-      */
+    8u,   /* [5]  K5  上         */
+    9u,   /* [6]  K6  下         */
+    15u,  /* [7]  K7  音量-      */
+    10u,  /* [8]  K8  左         */
+    11u,  /* [9]  K9  右         */
+    14u,  /* [10] K10 音量+      */
+    20u,  /* [11] K11 回看       */
+    3u,   /* [12] K12 电视机业务 */
+    4u,   /* [13] K13 主页       */
+    16u,  /* [14] K14 静音       */
+    21u,  /* [15] K15 数字1      */
+    13u,  /* [16] K16 语音       */
+    18u,  /* [17] K17 频道+      */
+    7u,   /* [18] K18 菜单       */
+    6u,   /* [19] K19 返回       */
+    22u,  /* [20] K20 数字2      */
+    23u,  /* [21] K21 数字3      */
+    24u,  /* [22] K22 数字4      */
+    2u,   /* [23] K23 机顶盒业务（直播业务） */
+    25u,  /* [24] K24 数字5      */
+    26u,  /* [25] K25 数字6      */
+    27u,  /* [26] K26 数字7      */
+    28u,  /* [27] K27 数字8      */
+    29u,  /* [28] K28 数字9      */
+    30u,  /* [29] K29 数字0      */
 };
 
 /**
@@ -145,7 +140,7 @@ static bool dl_send(uint8_t key, bool tv, uint8_t rep_idx)
     }
     if (!dl_find(&f, key, &k)) {
         co_printf("[IR] no entry for K%u (type=%s, map=%u)\r\n",
-                  (unsigned)ir_key_silk(key), tv ? "irtv" : "irstb", (unsigned)f.map_num);
+                  (unsigned)key, tv ? "irtv" : "irstb", (unsigned)f.map_num);
         return false;
     }
     if (rep_idx != 0u && f.repeat_mode != 0u) {
@@ -163,7 +158,7 @@ static bool dl_send(uint8_t key, bool tv, uint8_t rep_idx)
         /* 只打前两次：长按每 108 ms 一次，全打会刷屏 */
         if (rep_idx <= 2u) {
             co_printf("[IR] download K%u repeat #%u (type=%s, mode=%u %c)\r\n",
-                      (unsigned)ir_key_silk(key), (unsigned)rep_idx, tv ? "irtv" : "irstb",
+                      (unsigned)key, (unsigned)rep_idx, tv ? "irtv" : "irstb",
                       (unsigned)f.repeat_mode, rep_b ? 'B' : 'A');
         }
     }
@@ -217,7 +212,7 @@ static bool dl_send(uint8_t key, bool tv, uint8_t rep_idx)
     app_heap_free(w);
     if (ok && rep_idx == 0u) {
         co_printf("[IR] download K%u sent (type=%s)\r\n",
-                  (unsigned)ir_key_silk(key), tv ? "irtv" : "irstb");
+                  (unsigned)key, tv ? "irtv" : "irstb");
     }
     return ok;
 }

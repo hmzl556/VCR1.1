@@ -1,5 +1,6 @@
 #include "ir_wave_store.h"
 #include "ir_key_policy.h"
+#include "log_level.h"      /* LOG_ON — 串口日志分级 */
 #include <stdbool.h>
 #include <stdint.h>
 #include "task_keyscan.h"
@@ -343,7 +344,7 @@ void task_keyscan_ir_learn_result(ir_learn_evt_t evt, uint8_t user, uint8_t cmd)
     s_ir_learn_led_on = true;
     task_keyscan_red_led(true);
     s_ir_learn_mode = IR_LEARN_MODE_FEEDBACK;
-    co_printf("[IR] K%u %s\r\n", (unsigned)ir_key_silk(ir_learn_get_target()), ok ? "saved" : "failed");
+    co_printf("[IR] K%u %s\r\n", (unsigned)ir_learn_get_target(), ok ? "saved" : "failed");
 }
 
 /* KEY_15 语音与 RC-KEY notify 分开发送，避免同周期多次 FSM_Write */
@@ -413,7 +414,7 @@ static void task_keyscan_hid_flush_deferred(void)
 static void task_keyscan_hid_send_press(uint16_t key_id)
 {
     if (key_id == TASK_KEYSCAN_TV_POWER || !key_id || ble_gap_get_peer() == NULL) return;
-    if (key_id == TASK_KEYSCAN_STB_POWER) key_id = TASK_KEYSCAN_KEY1;
+    if (key_id == TASK_KEYSCAN_STB_POWER) key_id = TASK_KEYSCAN_TV_POWER;
     if (cat1_modem_is_busy() || s_hid_count || s_hid_reset_pending)
         hid_defer_push((uint16_t)(HID_DEFER_PRESS | key_id));
     else hid_kbd_send_key_id_current(key_id);
@@ -442,7 +443,7 @@ static void key15_rc_notify_defer(uint8_t action)
 typedef enum
 {
     FACTORY_RST_IDLE = 0,        // 空闲，正常按键处理
-    FACTORY_RST_COMBO_DETECT,    // 检测到 KEY8 + KEY14 同时按下，计时 3s
+    FACTORY_RST_COMBO_DETECT,    // 检测到 主页K13 + 音量-K7 同时按下，计时 3s
     FACTORY_RST_PENDING,         // 待恢复出厂模式（10s 窗口），LED2 快闪
     FACTORY_RST_CONFIRMED,       // 已确认恢复出厂，LED2 亮 2s 后熄灭
     FACTORY_RST_CANCELLED        // 已取消，LED1 亮 2s 后熄灭
@@ -458,10 +459,10 @@ static bool pending_keys_released = false;      // PENDING 下组合键是否已
 static bool factory_reset_keys_down(const uint32_t hw[5])
 {
     uint8_t k;
-    if (!keyscan_is_key_pressed(hw, TASK_KEYSCAN_KEY8) ||
-        !keyscan_is_key_pressed(hw, TASK_KEYSCAN_KEY14)) return false;
+    if (!keyscan_is_key_pressed(hw, TASK_KEYSCAN_HOME) ||
+        !keyscan_is_key_pressed(hw, TASK_KEYSCAN_VOL_DOWN)) return false;
     for (k=1u; k<=IR_KEY_COUNT; ++k)
-        if (k!=TASK_KEYSCAN_KEY8 && k!=TASK_KEYSCAN_KEY14 &&
+        if (k!=TASK_KEYSCAN_HOME && k!=TASK_KEYSCAN_VOL_DOWN &&
             keyscan_is_key_pressed(hw,k)) return false;
     return true;
 }
@@ -479,7 +480,9 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
             {
                 factory_rst_state = FACTORY_RST_COMBO_DETECT;
                 factory_rst_state_ts_ms = now_ms;
-                co_printf("Factory reset: KEY8+KEY14 combo detected, counting 3s...\r\n");
+                co_printf("Factory reset: %s+%s combo detected, counting 3s...\r\n",
+                          keyscan_key_name[TASK_KEYSCAN_HOME],
+                          keyscan_key_name[TASK_KEYSCAN_VOL_DOWN]);
             }
             break;
         }
@@ -524,9 +527,9 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
 
             if (!pending_keys_released)
             {
-                bool k8 = keyscan_is_key_pressed(hw_snapshot, TASK_KEYSCAN_KEY8);
-                bool k14 = keyscan_is_key_pressed(hw_snapshot, TASK_KEYSCAN_KEY14);
-                if (!k8 && !k14)
+                bool home = keyscan_is_key_pressed(hw_snapshot, TASK_KEYSCAN_HOME);
+                bool vol_dn = keyscan_is_key_pressed(hw_snapshot, TASK_KEYSCAN_VOL_DOWN);
+                if (!home && !vol_dn)
                 {
                     pending_keys_released = true;
                     co_printf("Factory reset: both combo keys released, key check active.\r\n");
@@ -536,7 +539,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
             {
                 if (key_id != 0)
                 {
-                    if (key_id == TASK_KEYSCAN_KEY4)
+                    if (key_id == TASK_KEYSCAN_OK)
                     {
                         /* OTA/键值下载会话期间不执行工厂复位清绑定/进休眠 */
                         if (udp_ota_session_busy() != 0u || upg_session_busy()) {
@@ -745,13 +748,13 @@ static void task_keyscan_rc_notify(uint8_t action)
      * Tag0x10，与红外是否真正发出无关；BLE 连接时不直报，避免与机顶盒重复。 */
     ir_routed = (ble_gap_get_peer() == NULL) ? 1u : 0u;
 
-	if (key_active == TASK_KEYSCAN_KEY15) {
+	if (key_active == TASK_KEYSCAN_VOICE) {
 		key_type = 0x03u;
 	} else {
 		key_type = key_active_is_consumer ? 0x02u : 0x01u;
 	}
 	rc_key_input_event(key_type, action, key_active_usage,
-                       key_active == TASK_KEYSCAN_STB_POWER ? TASK_KEYSCAN_KEY1 : key_active,
+                       key_active == TASK_KEYSCAN_STB_POWER ? TASK_KEYSCAN_TV_POWER : key_active,
                        ir_routed);
 }
 
@@ -795,11 +798,39 @@ static void task_keyscan_process_core(void)
 		key_last_event_ms = now_ms;
 	}
 
-
-
 	// ====== 硬件按键快照（每周期一次，所有组合键共享） ======
 	uint32_t hw_snapshot[5];
 	KEYSCAN_ReadKeyData(hw_snapshot);
+
+	/* 物理按键日志：一次按下只打一行。
+	 * 不能挂在 key_receive 上——扫描中断按住期间会持续重发同一个键号；
+	 * 也不能「读到 0 就重新武装」——扫描与 BLE/UPG 争用时会偶发读到 0，
+	 * 一次长按会被打成多行（实测 7 行）。所以连续 3 次采样无键才算松手。
+	 * 键名与扫描表同源（keyscan_key_name），日志可直接对上物理丝印。
+	 * 放任务上下文而不是扫描中断里，避免与主循环抢 co_printf 临时缓冲。 */
+	{
+		static uint8_t s_key_logged;
+		static uint8_t s_key_gone;
+		uint8_t hw_now = app_keyscan_read_key_id();
+
+		if (hw_now != 0u) {
+			s_key_gone = 0u;
+			if (hw_now != s_key_logged) {
+				s_key_logged = hw_now;
+				if (LOG_ON(1)) {
+					co_printf("[KEY] %s\r\n", keyscan_key_name[hw_now]);
+				}
+			}
+		} else if (s_key_logged != 0u) {
+			if (s_key_gone < 3u) {
+				s_key_gone++;
+			}
+			if (s_key_gone >= 3u) {
+				s_key_logged = 0u;
+				s_key_gone = 0u;
+			}
+		}
+	}
 
 
 	// ====== 组合键互斥调度（学习模式活跃时暂停，避免与选目标键冲突） ======
@@ -842,7 +873,7 @@ static void task_keyscan_process_core(void)
                     key15_voice_started = false;
                     (void)voice_ctrl_post_stop();
                     key15_rc_notify_defer(0x00u);
-                } else if (key_active != TASK_KEYSCAN_KEY15) task_keyscan_rc_notify(0x00u);
+                } else if (key_active != TASK_KEYSCAN_VOICE) task_keyscan_rc_notify(0x00u);
             }
             key_state = KEY_STATE_IDLE;
             key_active = 0;
@@ -885,7 +916,7 @@ static void task_keyscan_process_core(void)
 				{
 					uint16_t usage_tmp = 0;
 					bool is_consumer_tmp = false;
-					if (hid_kbd_map_key_to_usage(key_active == TASK_KEYSCAN_STB_POWER ? TASK_KEYSCAN_KEY1 : key_active, &usage_tmp, &is_consumer_tmp)) {
+					if (hid_kbd_map_key_to_usage(key_active == TASK_KEYSCAN_STB_POWER ? TASK_KEYSCAN_TV_POWER : key_active, &usage_tmp, &is_consumer_tmp)) {
 						key_active_is_consumer = is_consumer_tmp;
 						key_active_usage = usage_tmp;
 					}
@@ -897,7 +928,7 @@ static void task_keyscan_process_core(void)
 				// 电源键 + 回连态：切换为唤醒广播，通过广播中的 STB MAC 地址唤醒机顶盒
 				if (key_active == TASK_KEYSCAN_STB_POWER
 				    && pm_state_get() == PM_STATE_RECONNECTING) {
-					co_printf("STB power KEY18 pressed in RECONNECTING, switch to wakeup broadcast\r\n");
+					co_printf("STB power K2 pressed in RECONNECTING, switch to wakeup broadcast\r\n");
 					ble_adv_start_wakeup();
 				}
 
@@ -930,7 +961,7 @@ static void task_keyscan_process_core(void)
                     /* 双控路由（GY/T 407-2024 表 B.1 控制对象 + 脚注 c/d）：
                      *   电视电源  : 固定电视机（IR-only）
                      *   机顶盒电源: 固定机顶盒（HID；断连时走红外下载层）
-                     *   直播业务  : 电视模式下先补发电视指令，再切回机顶盒并发送
+                     *   直播业务  : 只切机顶盒并发送，不动电视（用户确认取消补发电视指令）
                      *   电视机业务: 切电视并只发电视（IR-only，不发 HID）
                      *   频道±/回看: 控制对象=机顶盒，仅机顶盒模式下生效；电视模式完全不发
                      *   语音      : BLE-only，不发红外
@@ -942,9 +973,7 @@ static void task_keyscan_process_core(void)
                         if (stb_muted) {
                             /* 仅电视机：直播业务键静默 */
                         } else {
-                            if (mode == CONTROL_MODE_TV) {
-                                s_ir_key_routed = ir_send_key_tv((uint8_t)key_active);
-                            }
+                            /* 只切机顶盒并发送，不再给电视补发指令（用户确认取消） */
                             if (!biz_muted) {
                                 s_control_mode = CONTROL_MODE_STB;
                                 co_printf("[CTRL] live -> mode STB\r\n");
@@ -1011,11 +1040,11 @@ static void task_keyscan_process_core(void)
                     if (udp_ota_session_busy()) cs_schedule();
                 }
 
-				if (key_active != TASK_KEYSCAN_KEY15) {
+				if (key_active != TASK_KEYSCAN_VOICE) {
 					task_keyscan_rc_notify(0x01u);
 				} else if (ble_gap_get_peer() == NULL) {
 					/* BLE 断开：语音键短按也上报按键采集（键值13按下） */
-					rc_key_input_report_tag10(TASK_KEYSCAN_KEY15, 0x01u);
+					rc_key_input_report_tag10(TASK_KEYSCAN_VOICE, 0x01u);
 				}
 			}
 			break;
@@ -1032,7 +1061,7 @@ static void task_keyscan_process_core(void)
 				task_keyscan_red_led(false);
 			}
 
-			/* Right TV power KEY1 long hold 5s learns; left STB power KEY18 remains normal. */
+			/* K1（右红电视电源）长按 5s 进入学习；K2（左黑机顶盒电源）不参与学习。 */
 			if (key_active == TASK_KEYSCAN_TV_POWER && hw_key == TASK_KEYSCAN_TV_POWER
                 && udp_ota_session_busy() == 0u && !ir_tx_pending()
 			    && (now_ms - key_press_start_ms) >= IR_LEARN_TRIGGER_MS) {
@@ -1070,7 +1099,7 @@ static void task_keyscan_process_core(void)
                     key15_voice_started = false;
                     (void)voice_ctrl_post_stop();
                     key15_rc_notify_defer(0x00u);
-                } else if (key_active != TASK_KEYSCAN_KEY15) task_keyscan_rc_notify(0x00u);
+                } else if (key_active != TASK_KEYSCAN_VOICE) task_keyscan_rc_notify(0x00u);
 				key_candidate = key_id;
 				key_state_ts_ms = now_ms;
 				key_state = KEY_STATE_DEBOUNCE;
@@ -1081,7 +1110,7 @@ static void task_keyscan_process_core(void)
 
             /* Preserve MENU HID press/release. A hold adds one cloud check;
              * learning, factory reset and combos take over before this state. */
-            if (key_active == TASK_KEYSCAN_KEY10 && hw_key == TASK_KEYSCAN_KEY10 &&
+            if (key_active == TASK_KEYSCAN_MENU && hw_key == TASK_KEYSCAN_MENU &&
                 !key_menu_check_triggered &&
                 (now_ms - key_press_start_ms) >= MENU_UPGRADE_CHECK_HOLD_MS &&
                 udp_ota_session_busy() == 0u) {
@@ -1096,8 +1125,8 @@ static void task_keyscan_process_core(void)
 			// 长按判定：仅触发一次
 			if (!key_long_triggered && (now_ms - key_press_start_ms) >= KEY_LONG_PRESS_MS) {
 				key_long_triggered = true;
-				/* OTA 会话期间禁止 KEY_15 长按启动语音采集 */
-				if (key_active == TASK_KEYSCAN_KEY15) {
+				/* OTA 会话期间禁止语音键长按启动语音采集 */
+				if (key_active == TASK_KEYSCAN_VOICE) {
 					/* 语音控制对象是当前活跃设备；电视机无蓝牙链路，电视模式下
 					 * 语音无处可发，与频道±一致按"不发"处理，也不启动采集。 */
 					if (udp_ota_session_busy() == 0u && !key15_voice_started && !s_ir_key_routed &&
@@ -1114,9 +1143,11 @@ static void task_keyscan_process_core(void)
             if (hw_key == key_active) {
                 pm_activity_notify(PM_ACTIVITY_KEY);
                 if (s_ir_key_routed && now_ms-key_press_start_ms>=400u &&
-                    (ir_wave_store_has(key_active) || key_active==5u || key_active==6u ||
-                     key_active==7u || key_active==11u || key_active==12u ||
-                     key_active==13u || key_active==14u || key_active==16u))
+                    (ir_wave_store_has(key_active) ||
+                     key_active==TASK_KEYSCAN_LEFT   || key_active==TASK_KEYSCAN_RIGHT ||
+                     key_active==TASK_KEYSCAN_DOWN   || key_active==TASK_KEYSCAN_UP    ||
+                     key_active==TASK_KEYSCAN_CH_UP  || key_active==TASK_KEYSCAN_CH_DOWN ||
+                     key_active==TASK_KEYSCAN_VOL_UP || key_active==TASK_KEYSCAN_VOL_DOWN))
                     ir_tx_repeat((uint8_t)key_active);
             } else ir_tx_release();
 
@@ -1133,7 +1164,7 @@ static void task_keyscan_process_core(void)
 					cs_schedule();
 				}
 
-				if (key_active == TASK_KEYSCAN_KEY15) {
+				if (key_active == TASK_KEYSCAN_VOICE) {
 					if (key15_voice_started) {
 						key15_voice_started = false;
 						(void)voice_ctrl_post_stop();
@@ -1141,7 +1172,7 @@ static void task_keyscan_process_core(void)
 						co_printf("[VOICE] KEY15 stop requested\r\n\r\n");
 					} else if (ble_gap_get_peer() == NULL) {
 						/* BLE 断开：语音键短按释放也上报（键值14） */
-						rc_key_input_report_tag10(TASK_KEYSCAN_KEY15, 0x00u);
+						rc_key_input_report_tag10(TASK_KEYSCAN_VOICE, 0x00u);
 					}
 				} else {
 					task_keyscan_rc_notify(0x00u);

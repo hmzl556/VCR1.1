@@ -1,6 +1,6 @@
 #include "app_heap.h"
-/* Reference-compatible 18-slot format, streamed to keep RAM bounded.
- * Only four policy-approved keys may be read/written. Commit magic last.
+/* 波形区格式：IR_LEARN_SLOT_COUNT 个槽位，流式读写以限制 RAM 占用。
+ * 只有 ir_key_policy.h 白名单内的键可读写。Commit magic 最后写。
  */
 #include "ir_wave_store.h"
 #include "ir_key_policy.h"
@@ -17,7 +17,7 @@
 #define VERSION 1ul
 #define A FLASH_IR_RAW_START
 #define B FLASH_IR_RAW_BACKUP
-#define BYTES (18u*sizeof(ir_raw_t))
+#define BYTES (IR_LEARN_SLOT_COUNT*sizeof(ir_raw_t))
 typedef struct {uint32_t magic,version,sequence,crc;} header_t;
 #ifdef __CC_ARM
 #define IR_ZI __attribute__((section(".bss.ir_wave_store"),zero_init))
@@ -25,13 +25,11 @@ typedef struct {uint32_t magic,version,sequence,crc;} header_t;
 #define IR_ZI
 #endif
 /* Keep zero state out of the small RW area before the SDK's 256-byte aligned
- * data section; otherwise four words can consume an extra alignment page. */
-static uint32_t s_bank IR_ZI,s_sequence IR_ZI,s_mask IR_ZI,s_rc6_mask IR_ZI,s_frames[4];
+ * data section; otherwise four words can consume an extra alignment page.
+ * s_frames 已删除：RC6 解码帧直接存在 Flash 波形记录里，读槽时一并取得，
+ * 避免为 16 个按键各留 4 字节 RAM（本工程 RAM 余量不足 32 字节）。 */
+static uint32_t s_bank IR_ZI,s_sequence IR_ZI,s_mask IR_ZI,s_rc6_mask IR_ZI;
 static bool s_read_failed, s_metadata_ready;
-static unsigned slot(unsigned key)
-{static const uint8_t keys[4]={1,2,3,17};unsigned i;for(i=0;i<4;++i)if(keys[i]==key)return i;return 0;}
-bool ir_wave_store_frame(unsigned key,uint32_t *f)
-{if(!ir_key_learnable(key) || !(s_rc6_mask&(1ul<<key)))return false;*f=s_frames[slot(key)];return true;}
 static int read_chunks(uint32_t addr,void *out,uint32_t n)
 {
     uint8_t *p=out;while(n){uint32_t part=n>256u?256u:n;
@@ -58,14 +56,18 @@ static int valid(uint32_t bank,header_t *h,bool committed)
         crc=crc_add(crc,block,part);left-=part;addr+=part;}return ~crc==h->crc;
 }
 static int read_slot(uint32_t bank,unsigned key,ir_raw_t *w)
-{return read_chunks(bank+sizeof(header_t)+(key-1u)*sizeof(*w),w,sizeof(*w));}
+{unsigned s=ir_key_slot(key);
+ if(s==IR_LEARN_SLOT_NONE)return 0;
+ return read_chunks(bank+sizeof(header_t)+s*sizeof(*w),w,sizeof(*w));}
 static bool load_metadata(uint32_t bank,ir_raw_t *w)
 {
-    unsigned k;s_mask=0;s_rc6_mask=0;
-    for(k=1;k<=18;++k)if(ir_key_learnable(k)){
+    unsigned s,k;s_mask=0;s_rc6_mask=0;
+    for(s=0;s<IR_LEARN_SLOT_COUNT;++s){
+        k=ir_key_from_slot(s);
+        if(!k)return false;
         if(!read_slot(bank,k,w))return false;
         if(ir_raw_valid(w) && !ir_raw_rc6_damaged(w)){
-            s_mask|=1ul<<k;if(w->kind==IR_GEHUA_KIND){s_rc6_mask|=1ul<<k;s_frames[slot(k)]=w->frame;}
+            s_mask|=1ul<<k;if(w->kind==IR_GEHUA_KIND){s_rc6_mask|=1ul<<k;}
         }
     }return true;
 }
@@ -102,14 +104,14 @@ bool ir_wave_store_get(unsigned key,ir_raw_t *w)
 }
 static bool commit(unsigned key,const ir_raw_t *wave,bool clear)
 {
-    header_t h,check;ir_raw_t *w;unsigned k;uint32_t bank,offset,crc=0xffffffffu,mask=0;
+    header_t h,check;ir_raw_t *w;unsigned s,k;uint32_t bank,offset,crc=0xffffffffu,mask=0;
     bool ok=false;
     if((!clear && !s_metadata_ready) || udp_ota_session_busy() || ir_learn_is_active() || ir_tx_pending() || cat1_modem_is_busy())return false;
     w=app_heap_alloc(sizeof(*w));if(!w)return false;
     bank=s_bank==A?B:A;h.magic=0xffffffffu;h.version=VERSION;h.sequence=s_sequence+1u;
     crc=crc_add(crc,&h.version,8);
-    /* First pass computes CRC without retaining 18 waveforms in RAM. */
-    for(k=1;k<=18;++k){
+    /* First pass computes CRC without retaining all waveforms in RAM. */
+    for(s=0;s<IR_LEARN_SLOT_COUNT;++s){ k=ir_key_from_slot(s); if(!k)goto done;
         if(!clear && k==key)*w=*wave;
         else if(clear || !ir_wave_store_has(k))memset(w,0,sizeof(*w));
         else if(!ir_wave_store_get(k,w))goto done;
@@ -118,11 +120,11 @@ static bool commit(unsigned key,const ir_raw_t *wave,bool clear)
     h.crc=~crc;
     for(offset=0;offset<FLASH_IR_RAW_BANK_SIZE;offset+=0x1000u)if(Qflash_Erase_Sector(bank+offset)!=FlashOperationSuccess)goto done;
     if(!write_pages(bank+4u,&h.version,sizeof(h)-4u))goto done;
-    for(k=1;k<=18;++k){
+    for(s=0;s<IR_LEARN_SLOT_COUNT;++s){ k=ir_key_from_slot(s); if(!k)goto done;
         if(!clear && k==key)*w=*wave;
         else if(clear || !ir_wave_store_has(k))memset(w,0,sizeof(*w));
         else if(!ir_wave_store_get(k,w))goto done;
-        if(!write_pages(bank+sizeof(h)+(k-1u)*sizeof(*w),w,sizeof(*w)))goto done;
+        if(!write_pages(bank+sizeof(h)+s*sizeof(*w),w,sizeof(*w)))goto done;
     }
     if(!valid(bank,&check,false))goto done;
     h.magic=MAGIC;if(!write_pages(bank,&h.magic,4) || !valid(bank,&check,true))goto done;
@@ -130,7 +132,7 @@ static bool commit(unsigned key,const ir_raw_t *wave,bool clear)
     if(!clear && (!read_slot(bank,key,w) || memcmp(w,wave,sizeof(*w))))goto done;
     s_bank=bank;s_sequence=h.sequence;s_mask=mask;s_metadata_ready=true;
     if(clear)s_rc6_mask=0;
-    else {s_rc6_mask&=~(1ul<<key);if(wave->kind==IR_GEHUA_KIND){s_rc6_mask|=1ul<<key;s_frames[slot(key)]=wave->frame;}}
+    else {s_rc6_mask&=~(1ul<<key);if(wave->kind==IR_GEHUA_KIND)s_rc6_mask|=1ul<<key;}
     ok=true;
  done:app_heap_free(w);return ok;
 }

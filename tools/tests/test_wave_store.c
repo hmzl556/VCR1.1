@@ -33,7 +33,7 @@ int main(void)
      h.crc=~crc_add(crc,flash+off+sizeof(h),BYTES);memcpy(flash+off,&h,sizeof(h));
      ir_wave_store_load();assert(!s_bank&&!ir_wave_store_has(1));}
     assert(ir_wave_store_save(1,&old));
-    assert(!ir_wave_store_has(4));assert(!ir_wave_store_save(4,&old));
+    assert(!ir_wave_store_has(12));assert(!ir_wave_store_save(12,&old));   /* K12 业务键不学 */
     assert(!ir_wave_store_save(15,&old));assert(!ir_wave_store_get(15,&out));
     assert(ir_wave_store_save(17,&old));first=s_bank;assert(ir_wave_store_has(1)&&ir_wave_store_has(17));
     memcpy(snapshot,flash,sizeof(flash));
@@ -60,17 +60,18 @@ int main(void)
     assert(ir_wave_store_clear());ir_wave_store_load();assert(!ir_wave_store_has(1)&&!ir_wave_store_has(17));
     assert(ir_wave_store_save(2,&old));ir_wave_store_load();assert(ir_wave_store_has(2)&&!ir_wave_store_has(1));
     next=old;next.kind=IR_GEHUA_KIND;next.frame=0x80102658u;
-    assert(ir_wave_store_save(17,&next));ir_wave_store_load();assert(ir_wave_store_frame(17,&first)&&first==next.frame);
-    assert(!ir_wave_store_frame(2,&first));
-    /* A CRC-valid legacy voice slot must never become a learned key again. */
-    {unsigned off=s_bank-A;header_t h;uint32_t crc;
-     memcpy(flash+off+sizeof(h)+14*sizeof(next),&next,sizeof(next));
-     memcpy(&h,flash+off,sizeof(h));crc=crc_add(0xffffffffu,&h.version,8);
-     h.crc=~crc_add(crc,flash+off+sizeof(h),BYTES);memcpy(flash+off,&h,sizeof(h));
-     ir_wave_store_load();assert(ir_wave_store_has(17));
-     assert(!ir_wave_store_has(15)&&!ir_wave_store_get(15,&out)&&!ir_wave_store_frame(15,&first));}
+    assert(ir_wave_store_save(17,&next));ir_wave_store_load();
+    assert(ir_wave_store_get(17,&out)&&out.kind==IR_GEHUA_KIND&&out.frame==next.frame);
+    assert(ir_wave_store_get(2,&out)&&out.kind!=IR_GEHUA_KIND);  /* 非 RC6 学习值没有 frame */
+    /* 不可学习的键（语音/业务键/数字键）没有波形槽位，任何残留都不能复活 */
+    {assert(ir_key_slot(16)==IR_LEARN_SLOT_NONE);   /* K16 语音 */
+     assert(ir_key_slot(12)==IR_LEARN_SLOT_NONE);   /* K12 电视机业务 */
+     assert(ir_key_slot(23)==IR_LEARN_SLOT_NONE);   /* K23 机顶盒业务 */
+     assert(ir_key_slot(15)==IR_LEARN_SLOT_NONE);   /* K15 数字1 */
+     ir_wave_store_load();
+     assert(!ir_wave_store_has(16)&&!ir_wave_store_get(16,&out));}
     operations=0;fail_at=1;ir_wave_store_load();fail_at=0;assert(!s_metadata_ready);
     assert(ir_wave_store_clear());ir_wave_store_load();assert(!ir_wave_store_has(2)&&!ir_wave_store_has(17));
-    assert(!ir_wave_store_frame(17,&first));
+    assert(!ir_wave_store_get(17,&out));
     printf("wave store: %u torn/read/erase failure points, boot restore, CRC fallback, compacted layout, clear/no resurrection, page limits, policy/OTA/CAT1 PASS\n",total);return 0;
 }

@@ -15,27 +15,20 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "ir_raw.h"     /* IR_KEY_COUNT：唯一权威定义，勿在此重复 */
+#include "key_ids.h"    /* TASK_KEYSCAN_* 语义别名：全工程唯一键号来源 */
 
 /*===========================================================================
- * 一、常量定义
+ * 一、常量定义（全部转发到 task_keyscan.h，禁止重复写数字）
  *===========================================================================*/
 
-/** @brief 物理按键数量（KEYSCAN_KEY1..29，索引 0 未用） */
-#define IR_KEY_COUNT            29u
-#define IR_KEY_TV_POWER         1u  /* right, original KEY1 position */
-#define IR_KEY_STB_POWER        18u /* left, PA0-PA2 */
-
-/** @brief 静音键号（v1.3 原理图丝印误写为"点播"，实物功能为静音；表 B.1 序号16） */
-#define IR_KEY_MUTE             19u
-/** @brief 数字键起始键号：KEY20=数字1 … KEY28=数字9，KEY29=数字0 */
-#define IR_KEY_DIGIT1           20u
-#define IR_KEY_DIGIT0           29u
-
-/** @brief 电视机业务键号（无默认RC6码，未学习时仅保留BLE业务） */
-#define IR_KEY_TV_BUSINESS      3u
-
-/** @brief 语音键号：BLE 语音专用，任何红外路径都不发（含学习/下载残留） */
-#define IR_KEY_VOICE            15u
+#define IR_KEY_TV_POWER         TASK_KEYSCAN_TV_POWER     /* K1  电视机电源 */
+#define IR_KEY_STB_POWER        TASK_KEYSCAN_STB_POWER    /* K2  机顶盒电源 */
+#define IR_KEY_MUTE             TASK_KEYSCAN_MUTE         /* K14 静音（丝印误写点播） */
+#define IR_KEY_DIGIT1           TASK_KEYSCAN_DIGIT1       /* K15 数字1 */
+#define IR_KEY_DIGIT0           TASK_KEYSCAN_DIGIT0       /* K29 数字0 */
+#define IR_KEY_TV_BUSINESS      TASK_KEYSCAN_TV_BUSINESS  /* K12 电视机业务（OTT） */
+#define IR_KEY_VOICE            TASK_KEYSCAN_VOICE        /* K16 语音（BLE-only） */
 
 /** @brief 默认用户码（机顶盒 STB 0x3A，GY/T 407-2024 §6.1.3） */
 #define IR_DEFAULT_USER_CODE    0x3Au
@@ -43,41 +36,41 @@
 /*===========================================================================
  * 二、兼容NEC键值表（GY/T 407-2024 表 B.1；不是当前机顶盒路由表）
  *
- *  按 KEYSCAN_KEY 索引（0 未用），与 app_keyscan.h 的物理键一一对应。
+ *  按丝印号索引（下标即 Kn，0 未用），与 app_keyscan.h 的 keyscan_map 一致。
  *===========================================================================*/
 
 static const uint8_t ir_default_cmd_table[IR_KEY_COUNT + 1u] =
 {
-    0x00u,  /* [0]  未用                          */
-    0xDCu,  /* [1]  KEY1  电视机电源                     */
-    0x3Du,  /* [2]  KEY2  直播业务（表 B.1 序号2；原静音 0x9C 已取消） */
-    0x88u,  /* [3]  KEY3  电视机业务                     */
-    0xCEu,  /* [4]  KEY4  确认                     */
-    0x99u,  /* [5]  KEY5  左                       */
-    0xC1u,  /* [6]  KEY6  右                       */
-    0xD2u,  /* [7]  KEY7  下                       */
-    0x88u,  /* [8]  KEY8  主页                     */
-    0x95u,  /* [9]  KEY9  返回                     */
-    0x82u,  /* [10] KEY10 菜单                     */
-    0x85u,  /* [11] KEY11 频道+                    */
-    0x80u,  /* [12] KEY12 音量+                    */
-    0x86u,  /* [13] KEY13 频道-                    */
-    0x81u,  /* [14] KEY14 音量-                    */
-    0xE5u,  /* [15] KEY15 语音                     */
-    0xCAu,  /* [16] KEY16 上                       */
-    0x37u,  /* [17] KEY17 回看                       */
-    0xDCu,  /* [18] KEY18 机顶盒电源                 */
-    0x9Cu,  /* [19] KEY19 静音（原理图丝印误写为点播）  */
-    0x92u,  /* [20] KEY20 数字1                      */
-    0x93u,  /* [21] KEY21 数字2                      */
-    0xCCu,  /* [22] KEY22 数字3                      */
-    0x8Eu,  /* [23] KEY23 数字4                      */
-    0x8Fu,  /* [24] KEY24 数字5                      */
-    0xC8u,  /* [25] KEY25 数字6                      */
-    0x8Au,  /* [26] KEY26 数字7                      */
-    0x8Bu,  /* [27] KEY27 数字8                      */
-    0xC4u,  /* [28] KEY28 数字9                      */
-    0x87u,  /* [29] KEY29 数字0                      */
+    0x00u,  /* [0]  未用                                     */
+    0xDCu,  /* [1]  K1  电视机电源                            */
+    0xDCu,  /* [2]  K2  机顶盒电源                            */
+    0xCEu,  /* [3]  K3  确定                                  */
+    0x86u,  /* [4]  K4  频道-                                 */
+    0xCAu,  /* [5]  K5  上                                    */
+    0xD2u,  /* [6]  K6  下                                    */
+    0x81u,  /* [7]  K7  音量-                                 */
+    0x99u,  /* [8]  K8  左                                    */
+    0xC1u,  /* [9]  K9  右                                    */
+    0x80u,  /* [10] K10 音量+                                 */
+    0x37u,  /* [11] K11 回看                                  */
+    0x88u,  /* [12] K12 电视机业务（表 B.1 序号3）             */
+    0x88u,  /* [13] K13 主页                                  */
+    0x9Cu,  /* [14] K14 静音（原理图丝印误写为点播）            */
+    0x92u,  /* [15] K15 数字1                                 */
+    0xE5u,  /* [16] K16 语音                                  */
+    0x85u,  /* [17] K17 频道+                                 */
+    0x82u,  /* [18] K18 菜单                                  */
+    0x95u,  /* [19] K19 返回                                  */
+    0x93u,  /* [20] K20 数字2                                 */
+    0xCCu,  /* [21] K21 数字3                                 */
+    0x8Eu,  /* [22] K22 数字4                                 */
+    0x3Du,  /* [23] K23 机顶盒业务（表 B.1 序号2，原静音码作废） */
+    0x8Fu,  /* [24] K24 数字5                                 */
+    0xC8u,  /* [25] K25 数字6                                 */
+    0x8Au,  /* [26] K26 数字7                                 */
+    0x8Bu,  /* [27] K27 数字8                                 */
+    0xC4u,  /* [28] K28 数字9                                 */
+    0x87u,  /* [29] K29 数字0                                 */
 };
 
 /*===========================================================================
@@ -105,16 +98,6 @@ static inline uint8_t ir_default_user(void)
 {
     return IR_DEFAULT_USER_CODE;
 }
-
-/**
- * @brief  固件逻辑键号 → v1.3 板原理图丝印编号（**仅用于日志**）
- * @param  key 逻辑键号 KEYSCAN_KEY1..29
- * @return 丝印编号（如逻辑 KEY9「返回」返回 19，即 K19）
- * @note   keyscan_map[] 每条注释里都标了丝印（`//KEY_n`），逻辑键号与丝印
- *         **不是恒等映射**，打日志用丝印号才能和板子上对得起来。
- *         表为 const，占 Flash 不占 RAM。
- */
-uint8_t ir_key_silk(uint8_t key);
 
 /*===========================================================================
  * 四、用户码管理与发送封装（实现见 ir_key_map.c）

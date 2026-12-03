@@ -40,12 +40,14 @@ static uint8_t s_ir_user_tv = IRC_USER_TV;
 static uint32_t s_tx_ms;
 static bool s_sent;
 static uint32_t s_repeat_interval=108u;
-static bool send_learned(uint8_t key,bool repeat,uint32_t frame)
+static bool send_learned(uint8_t key,bool repeat,uint32_t toggle)
 {
     ir_raw_t *w=app_heap_alloc(sizeof(*w));bool ok=false;uint32_t us=0;unsigned i;
     if(!w)return false;
     if(ir_wave_store_get(key,w)){
-        if(w->kind==IR_GEHUA_KIND)ok=ir_rc6_send(frame);
+        /* toggle 只带 0x8000 位标记：帧内容在 w->frame 里，读槽时已一并取到，
+         * 不再为每个按键缓存一份 4 字节帧（RAM 余量不足 32 字节）。 */
+        if(w->kind==IR_GEHUA_KIND)ok=ir_rc6_send((w->frame&~0x8000ul)^(toggle&0x8000ul));
         else ok=ir_rc6_send_wave(w,repeat,0u);
         for(i=0;i<w->count;++i)us+=w->widths[i];
         s_repeat_interval=(us+999u)/1000u+20u;if(s_repeat_interval<108u)s_repeat_interval=108u;
@@ -70,44 +72,6 @@ void ir_user_reset(void)
 uint8_t ir_user_for_key(uint8_t key)
 { return (key == IR_KEY_TV_BUSINESS || key == IR_KEY_TV_POWER) ? s_ir_user_tv : s_ir_user_stb; }
 
-uint8_t ir_key_silk(uint8_t key)
-{
-    static const uint8_t map[IR_KEY_COUNT + 1u] = {
-        0u,   /* [0]  未用 */
-        2u,   /* KEY1  电视机电源   → K2  */
-        12u,  /* KEY2  直播业务     → K12 */
-        23u,  /* KEY3  电视机业务   → K23 */
-        3u,   /* KEY4  确定         → K3  */
-        8u,   /* KEY5  左           → K8  */
-        9u,   /* KEY6  右           → K9  */
-        6u,   /* KEY7  下           → K6  */
-        13u,  /* KEY8  主页         → K13 */
-        19u,  /* KEY9  返回         → K19 */
-        18u,  /* KEY10 菜单         → K18 */
-        17u,  /* KEY11 频道+        → K17 */
-        10u,  /* KEY12 音量+        → K10 */
-        4u,   /* KEY13 频道-        → K4  */
-        7u,   /* KEY14 音量-        → K7  */
-        16u,  /* KEY15 语音         → K16 */
-        5u,   /* KEY16 上           → K5  */
-        11u,  /* KEY17 回看         → K11 */
-        1u,   /* KEY18 机顶盒电源   → K1  */
-        14u,  /* KEY19 静音         → K14 */
-        15u,  /* KEY20 数字1        → K15 */
-        20u,  /* KEY21 数字2        → K20 */
-        21u,  /* KEY22 数字3        → K21 */
-        22u,  /* KEY23 数字4        → K22 */
-        24u,  /* KEY24 数字5        → K24 */
-        25u,  /* KEY25 数字6        → K25 */
-        26u,  /* KEY26 数字7        → K26 */
-        27u,  /* KEY27 数字8        → K27 */
-        28u,  /* KEY28 数字9        → K28 */
-        29u,  /* KEY29 数字0        → K29 */
-    };
-
-    return (key <= (uint8_t)IR_KEY_COUNT) ? map[key] : key;
-}
-
 static bool enqueue(uint8_t user, uint8_t cmd, uint8_t key, uint8_t kind)
 {
     uint8_t i;
@@ -118,8 +82,9 @@ static bool enqueue(uint8_t user, uint8_t cmd, uint8_t key, uint8_t kind)
     s_queue[i].key = key; s_queue[i].kind = kind;
     s_queue[i].frame = 0u;
     if(kind==TX_RAW){
-        uint32_t frame;
-        if(ir_wave_store_frame(key,&frame)){s_toggle=!s_toggle;s_queue[i].frame=(frame&~0x8000ul)^(s_toggle?0x8000ul:0u);}
+        /* 只记 toggle 相位；帧内容在发送时从波形记录里取（见 send_learned）。 */
+        s_toggle=!s_toggle;
+        s_queue[i].frame = s_toggle ? 0x8000u : 0u;
     }
     if (kind == TX_RC6) {
         s_toggle = !s_toggle;
@@ -155,33 +120,26 @@ static bool enqueue_dl(uint8_t key, bool tv)
 bool ir_send_key(uint8_t key)
 {
     uint8_t cmd;
-    bool learn;
 
     s_repeat_key = 0u;
     /* Voice is never an IR/learning key, including stale stored data. */
     if (!key || key > IR_KEY_COUNT || key == IR_KEY_VOICE) return false;
 
-    learn = ir_wave_store_has(key);
-    /* 下载层查机顶盒那份：irtv/irstb 的选择由调用方（双控路由）决定，
-     * 本函数只负责「机顶盒路径」。 */
-    if (ir_dl_available(key, false) &&
-        (!learn || (uint32_t)ir_dl_seq(false) > ir_wave_store_seq())) {
+    /* 机顶盒路径不参与红外学习值（客户确认：学习值只在电视模式生效，
+     * 机顶盒键值不得被学习值覆盖）。顺序：下载 irstb → 歌华 RC6 → 无码静默。
+     * 学习值只在 ir_send_key_tv() 里查。 */
+    if (ir_dl_available(key, false)) {
         return enqueue_dl(key, false);   /* ir_dl_send 内部打印 type=irstb */
     }
-    if (learn) {
-        if (!enqueue(0u, 0u, key, TX_RAW)) return false;
-        IR_LOG("[IR] learn K%u sent (type=irstb)\r\n", (unsigned)ir_key_silk(key));
-        return true;
-    }
     /* No NEC fallback for unspecified Gehua keys: TV business/replay/voice
-     * stay IR-silent unless explicitly learned. BLE is independent. */
+     * stay IR-silent. BLE is independent. */
     if (!ir_rc6_gehua_command(key, &cmd)) {
-        IR_LOG("[IR] K%u silent (type=irstb, no rc6 code)\r\n", (unsigned)ir_key_silk(key));
+        IR_LOG("[IR] K%u silent (type=irstb, no rc6 code)\r\n", (unsigned)key);
         return false;
     }
     if (!enqueue(0u, cmd, key, TX_RC6)) return false;
     IR_LOG("[IR] rc6 K%u sent (type=irstb, cmd=0x%02X)\r\n",
-           (unsigned)ir_key_silk(key), (unsigned)cmd);
+           (unsigned)key, (unsigned)cmd);
     return true;
 }
 
@@ -214,18 +172,18 @@ bool ir_send_key_tv(uint8_t key)
     }
     if (learn) {
         if (!enqueue(0u, 0u, key, TX_RAW)) return false;
-        IR_LOG("[IR] learn K%u sent (type=irtv)\r\n", (unsigned)ir_key_silk(key));
+        IR_LOG("[IR] learn K%u sent (type=irtv)\r\n", (unsigned)key);
         return true;
     }
     /* ROM 回落：电视机走 NEC 表 + 电视用户码 */
     cmd = ir_default_cmd(key);
     if (cmd == 0u) {
-        IR_LOG("[IR] K%u silent (type=irtv, no nec code)\r\n", (unsigned)ir_key_silk(key));
+        IR_LOG("[IR] K%u silent (type=irtv, no nec code)\r\n", (unsigned)key);
         return false;
     }
     if (!enqueue(s_ir_user_tv, cmd, key, TX_NEC)) return false;
     IR_LOG("[IR] nec K%u sent (type=irtv, user=0x%02X, cmd=0x%02X)\r\n",
-           (unsigned)ir_key_silk(key), (unsigned)s_ir_user_tv, (unsigned)cmd);
+           (unsigned)key, (unsigned)s_ir_user_tv, (unsigned)cmd);
     return true;
 }
 void ir_tx_process(void)
@@ -266,9 +224,13 @@ void ir_tx_repeat(uint8_t key)
     if (!key || key != s_repeat_key || s_count || ir_learn_is_active() ||
         udp_ota_session_busy() || upg_session_busy() ||
         now - s_tx_ms < s_repeat_interval || irc_is_busy() || ir_rc6_is_busy()) return;
-    if(s_repeat_kind==TX_RAW){if(!send_learned(key,true,s_repeat_frame))return;}
+    if (s_repeat_idx < 0xFFu) ++s_repeat_idx;
+    if(s_repeat_kind==TX_RAW){
+        if(!send_learned(key,true,s_repeat_frame))return;
+        /* 学习链路的重发同样只打前两次：一次长按每 108 ms 一发，全打会刷屏 */
+        if(s_repeat_idx<=2u)IR_LOG("[IR] learn K%u repeat #%u\r\n",(unsigned)key,(unsigned)s_repeat_idx);
+    }
     else if (s_repeat_kind == TX_DL) {
-        if (s_repeat_idx < 0xFFu) ++s_repeat_idx;
         if (!ir_dl_send_repeat(key, s_repeat_frame != 0u, s_repeat_idx)) return;
     }
     else if (s_repeat_kind == TX_RC6) {

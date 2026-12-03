@@ -22,36 +22,37 @@ static uint8_t s_tag10_qfull_logged;		//处理warning时不要删
 #endif /* RC_TAG10_SELF_REPORT_ENABLE */
 
 /**
- * @brief  硬件 key_id → Tag0x10 DataID1 协议键值（《4.3 遥控器按键采集》1~18）
- * @param  key_id  app_keyscan 按键编号（与 ble_hid_kbd 注释一致）
+ * @brief  硬件键号（== 丝印号）→ Tag0x10 DataID1 协议键值（《4.3 遥控器按键采集》1~18）
+ * @param  key_id  丝印号 K1..K29（见 app_keyscan.h 的 keyscan_map）
  * @param  action  0x01=按下，0x00=抬起（仅语音键抬起映射为 14）
  * @return 协议键值；0 表示不上报 Tag10
  */
 static uint8_t rc_key_id_to_tag10(uint16_t key_id, uint8_t action)
 {
-	if (key_id == 15u) {
+	if (key_id == 16u) {          /* K16 语音 */
 		return (action == 0x01u) ? 13u : 14u;
 	}
 	if (action != 0x01u) {
 		return 0u;
 	}
 	switch (key_id) {
-	case 16u: return 1u;   /* 上 */
-	case  7u: return 2u;   /* 下 */
-	case  5u: return 3u;   /* 左 */
-	case  6u: return 4u;   /* 右 */
-	case  1u: return 5u;   /* 开机 */
-	case  3u: return 6u;   /* 有线电视 */
-	case  2u: return 7u;   /* 静音 */
-	case  9u: return 8u;   /* 返回 */
-	case  8u: return 9u;   /* 主页 */
-	case 10u: return 10u;  /* 菜单 */
-	case 12u: return 11u;  /* 音量+ */
-	case 14u: return 12u;  /* 音量- */
-	case 17u: return 15u;  /* 回看 */
-	case 11u: return 16u;  /* 频道+ */
-	case 13u: return 17u;  /* 频道- */
-	case  4u: return 18u;  /* 确认 */
+	case  5u: return 1u;   /* K5  上         */
+	case  6u: return 2u;   /* K6  下         */
+	case  8u: return 3u;   /* K8  左         */
+	case  9u: return 4u;   /* K9  右         */
+	case  1u: return 5u;   /* K1  电视机电源（协议为「开机」） */
+	case  2u: return 5u;   /* K2  机顶盒电源（同样按「开机」上报） */
+	case 12u: return 6u;   /* K12 电视机业务（协议为「有线电视」） */
+	case 23u: return 7u;   /* K23 机顶盒业务（协议无直播业务值，沿用原槽位） */
+	case 19u: return 8u;   /* K19 返回       */
+	case 13u: return 9u;   /* K13 主页       */
+	case 18u: return 10u;  /* K18 菜单       */
+	case 10u: return 11u;  /* K10 音量+      */
+	case  7u: return 12u;  /* K7  音量-      */
+	case 11u: return 15u;  /* K11 回看       */
+	case 17u: return 16u;  /* K17 频道+      */
+	case  4u: return 17u;  /* K4  频道-      */
+	case  3u: return 18u;  /* K3  确认       */
 	default:  return 0u;
 	}
 }

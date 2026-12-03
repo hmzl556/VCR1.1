@@ -479,6 +479,11 @@
               <FilePath>..\src\app_keyscan.c</FilePath>
             </File>
             <File>
+              <FileName>app_keyscan_map.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\src\app_keyscan_map.c</FilePath>
+            </File>
+            <File>
               <FileName>task_keyscan.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\src\task_keyscan.c</FilePath>

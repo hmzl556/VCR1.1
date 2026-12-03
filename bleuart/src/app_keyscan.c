@@ -12,16 +12,7 @@
  *       键位核对完成后应立即关闭。 */
 #define KEYSCAN_DEBUG_KEY_LOG 0
 
-#if KEYSCAN_DEBUG_KEY_LOG
-static const char *const s_key_dbg_name[30] =
-{
-    "UNKNOWN", "TV_PWR", "LIVE",   "TV_BIZ", "OK",     "LEFT",
-    "RIGHT",   "DOWN",   "HOME",   "BACK",   "MENU",   "CH_UP",
-    "VOL_UP",  "CH_DN",  "VOL_DN", "VOICE",  "UP",     "REPLAY",
-    "STB_PWR", "VOD",    "NUM1",   "NUM2",   "NUM3",   "NUM4",
-    "NUM5",    "NUM6",   "NUM7",   "NUM8",   "NUM9",   "NUM0"
-};
-#endif
+/* keyscan_map / keyscan_key_name 定义在 app_keyscan_map.c（单份，省 Flash） */
 
 
 /**
@@ -203,7 +194,7 @@ void KEYSCAN_IRQHandler(void)
         {
             co_printf("[KEY] raw=%08x/%08x id=%u %s\r\n",
                       (unsigned)key_data[0], (unsigned)key_data[1], (unsigned)num,
-                      (num < KEYSCAN_KEY_MAX) ? s_key_dbg_name[num] : "UNMAPPED");
+                      (num < KEYSCAN_KEY_MAX) ? keyscan_key_name[num] : "UNMAPPED");
         }
     }
 #endif

@@ -1,7 +1,7 @@
 /**
  * @file    combo_key.c
  * @brief   组合键管理器实现
- * @note    STB pairing: volume- + TV business; unpairing: back + TV business.
+ * @note    STB pairing: volume- + STB business (K7+K23); unpairing: back + STB business (K19+K23).
  *          Volume+ & HOME switches STB user code, Volume+ & MENU switches TV user code.
  *          Trigger once until release, with slow-2 / fast-3 LED feedback.
  *          Factory reset and learning are mutually exclusive in task_keyscan.
@@ -9,7 +9,7 @@
 
 #include "combo_key.h"
 #include "app_keyscan.h"      /* keyscan_is_key_pressed, KEYSCAN_INFO_CHECK, KEY_NUM */
-#include "task_keyscan.h"     /* TASK_KEYSCAN_KEY4/5/6/9/14/15 */
+#include "task_keyscan.h"     /* TASK_KEYSCAN_* 语义别名（禁止直接用 KEYxx 数字） */
 #include "ble_gap.h"          /* ble_gap_get_peer, ble_gap_clear_bonding_info */
 #include "ble_adv.h"          /* ble_adv_start_pairing */
 #include "pm_state.h"         /* pm_state_transition, PM_STATE_PAIRING, PM_STATE_SLEEP */
@@ -116,11 +116,14 @@ void combo_key_init(void)
 {
     /* One BLE target: these pairs replace the previous TV actions and
      * the left-key aliases. No user-code switching combo is registered. */
-    combo_register(COMBO_IDX_PAIR_STB,   TASK_KEYSCAN_KEY14, TASK_KEYSCAN_KEY3, COMBO_ACT_PAIR);
-    combo_register(COMBO_IDX_UNPAIR_STB, TASK_KEYSCAN_KEY9,  TASK_KEYSCAN_KEY3, COMBO_ACT_UNPAIR);
+    /* 机顶盒配对/解配都用「机顶盒业务」键（绿键，丝印 K23）作为组合伙伴。
+     * 注意：旧板（v1.2）上 音量− + 机顶盒业务 共用 PA1，实测 raw 全零；
+     * 新板 v1.3 矩阵里 K7=PA0-PA6、K23=PA1-PB9 不共线，可识别。 */
+    combo_register(COMBO_IDX_PAIR_STB,   TASK_KEYSCAN_VOL_DOWN, TASK_KEYSCAN_LIVE, COMBO_ACT_PAIR);
+    combo_register(COMBO_IDX_UNPAIR_STB, TASK_KEYSCAN_BACK,     TASK_KEYSCAN_LIVE, COMBO_ACT_UNPAIR);
     /* 红外用户码切换（GY/T 407-2024 §6.1.3）：长按 3s，切换默认/备用用户码 */
-    combo_register(COMBO_IDX_USER_STB,   TASK_KEYSCAN_KEY12, TASK_KEYSCAN_KEY8,  COMBO_ACT_USER_STB);
-    combo_register(COMBO_IDX_USER_TV,    TASK_KEYSCAN_KEY12, TASK_KEYSCAN_KEY10, COMBO_ACT_USER_TV);
+    combo_register(COMBO_IDX_USER_STB,   TASK_KEYSCAN_VOL_UP, TASK_KEYSCAN_HOME, COMBO_ACT_USER_STB);
+    combo_register(COMBO_IDX_USER_TV,    TASK_KEYSCAN_VOL_UP, TASK_KEYSCAN_MENU, COMBO_ACT_USER_TV);
 }
 
 bool combo_key_is_idle(void)
@@ -149,7 +152,7 @@ bool combo_key_unpair_in_progress(void)
 static void combo_do_pair(combo_key_def_t *c)
 {
     co_printf("[COMBO] K%u+K%u pair triggered\r\n",
-              (unsigned)ir_key_silk(c->key1), (unsigned)ir_key_silk(c->key2));
+              (unsigned)c->key1, (unsigned)c->key2);
 
     /*
      * 清除旧绑定以确保设备可被发现，再设置配对广播活跃标志。
@@ -177,7 +180,7 @@ static void combo_do_pair(combo_key_def_t *c)
 static void combo_do_unpair(combo_key_def_t *c, uint32_t now_ms)
 {
     co_printf("[COMBO] K%u+K%u unpair triggered\r\n",
-              (unsigned)ir_key_silk(c->key1), (unsigned)ir_key_silk(c->key2));
+              (unsigned)c->key1, (unsigned)c->key2);
 
     c->state       = COMBO_TRIGGERED;
     c->state_ts_ms = now_ms;
@@ -205,7 +208,7 @@ static void combo_do_user_switch(combo_key_def_t *c, uint32_t now_ms)
     }
 
     co_printf("[COMBO] K%u+K%u %s user code -> %s\r\n",
-              (unsigned)ir_key_silk(c->key1), (unsigned)ir_key_silk(c->key2),
+              (unsigned)c->key1, (unsigned)c->key2,
               (c->action == COMBO_ACT_USER_STB) ? "STB" : "TV",
               is_default ? "default" : "backup");
 
@@ -233,7 +236,7 @@ void combo_key_process(uint32_t now_ms, const uint32_t hw_snapshot[5])
                 c->state_ts_ms = now_ms;
                 //SETLED2;
                 co_printf("[COMBO] K%u+K%u pressed, hold 3s...\r\n",
-                          (unsigned)ir_key_silk(c->key1), (unsigned)ir_key_silk(c->key2));
+                          (unsigned)c->key1, (unsigned)c->key2);
             }
             break;
 
@@ -252,7 +255,7 @@ void combo_key_process(uint32_t now_ms, const uint32_t hw_snapshot[5])
                     c->state = COMBO_IDLE;
                     c->flags &= (uint8_t)~COMBO_FLAG_RELEASE_PENDING;
                     co_printf("[COMBO] K%u+K%u cancel raw=%08lX/%08lX\r\n",
-                              (unsigned)ir_key_silk(c->key1), (unsigned)ir_key_silk(c->key2),
+                              (unsigned)c->key1, (unsigned)c->key2,
                               (unsigned long)hw_snapshot[0], (unsigned long)hw_snapshot[1]);
                 }
                 break;
