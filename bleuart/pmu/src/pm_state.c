@@ -39,8 +39,8 @@ extern volatile bool g_pairing_active; /* ble_gap.c: 组合键配对广播标志
 
 /** @brief 当前电源状态，初始为静默态（后续由 pm_state_init 根据绑定修正） */
 static pm_state_t   g_pm_state              = PM_STATE_SILENT;
-/** @brief 拒绝进入低功耗的日志去抖时间戳（每 5 秒最多一条） */
-static uint32_t     s_block_log_ms;
+/** @brief 本次阻塞是否已打过一条 reject 日志，放行/解除时清零 */
+static uint8_t      s_block_logged;
 /** @brief 软阻止（CAT1 待发）等待窗口起点，0=未开始 */
 static uint32_t     s_cat1_wait_start_ms;
 /** @brief 本次数据积压是否已放行过一次低功耗 */
@@ -354,9 +354,11 @@ static bool pm_allow_low_power(void)
     if (!pm_soft_blocked()) {
         s_cat1_wait_start_ms = 0u;
         s_cat1_wait_granted = 0u;
+        s_block_logged = 0u;          /* 阻塞解除，下次阻塞重新允许打一条 */
         return true;
     }
     if (s_cat1_wait_granted != 0u) {
+        s_block_logged = 0u;
         return true;              /* 本次数据积压已放行过一次 */
     }
     now = app_now_ms();
@@ -369,6 +371,7 @@ static bool pm_allow_low_power(void)
     }
     if ((uint32_t)(now - s_cat1_wait_start_ms) >= PM_CAT1_WAIT_BEFORE_SLEEP_MS) {
         s_cat1_wait_granted = 1u; /* 记一次放行，避免下一轮重新计 60 秒 */
+        s_block_logged = 0u;
         PM_LOG("CAT1 pending, waited %u ms, allow low power",
                (unsigned)PM_CAT1_WAIT_BEFORE_SLEEP_MS);
         return true;
@@ -383,12 +386,11 @@ void pm_state_transition(pm_state_t new_state)
     /* OTA/键值下载/红外/语音期间禁止进入待机/休眠（combo/工厂复位等可能绕过 process 直接 transition） */
     if ((new_state == PM_STATE_STANDBY || new_state == PM_STATE_SLEEP)
         && !pm_allow_low_power()) {
-        /* 去抖：pm_state_process 每 ~10ms 重试一次，此处最多 5 秒打一条，
-         * 否则无网/待发数据长期存在时会把串口刷爆 */
-        uint32_t now = app_now_ms();
-
-        if ((uint32_t)(now - s_block_log_ms) >= 5000u) {
-            s_block_log_ms = now;
+        /* 每次阻塞只打一条：pm_state_process 每 ~10ms 重试一次，5 秒去抖仍会在
+         * 60 秒等待窗口内刷出 12 条同样的日志。改为首次打一条，放行/解除时
+         * 由 pm_allow_low_power() 复位标志（见 s_block_logged）。 */
+        if (s_block_logged == 0u) {
+            s_block_logged = 1u;
             PM_LOG("reject %s: %s", pm_state_name(new_state), pm_block_reason());
         }
         return;

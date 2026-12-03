@@ -30,10 +30,14 @@ uint8_t heartbeat_enabled(void){return hb_enabled;}
 uint8_t heartbeat_due(void){return hb_due;}
 uint8_t br_sleep_lock_release(void){return 0;}
 int main(void){unsigned a,i;for(a=0;a<2;++a)for(i=0;i<16;++i)modes[a][i]=5;
- assert(pm_sleep_enter()==PM_WAKE_REASON_KEYSCAN);assert(bleAdvStat==0xa6&&!g_pm_sleeping&&restored_uart==1&&restored_ir==1&&stopped==1&&paused==1&&watches==2);
+ /* 2026-12-03：CAT1 串口恢复从 pm_peripherals_sleep_restore() 移除——唤醒路径
+  * pm_state.c 紧接着就调 rc_cat1_init()，那里已含 USART1_CAT1_Init()，
+  * 两处都调会让 GPIO/DMA/时钟白重配一遍。故这里 restored_uart 必须为 0，
+  * 串口恢复由调用方负责（见 pm_sleep.c 的注释）。 */
+ assert(pm_sleep_enter()==PM_WAKE_REASON_KEYSCAN);assert(bleAdvStat==0xa6&&!g_pm_sleeping&&restored_uart==0&&restored_ir==1&&stopped==1&&paused==1&&watches==2);
  assert(cleared_dma==(DMA_INT_GLB2|DMA_INT_HTX2|DMA_INT_TXC2|DMA_INT_ERR2));
  for(i=0;i<=6;++i)if(i!=4&&i!=5)assert(modes[0][i]==5);for(i=8;i<=10;++i)assert(modes[1][i]==5);
- key_receive=0;key_wake=0;assert(pm_sleep_enter()==PM_WAKE_REASON_NONE);assert(restored_uart==2&&restored_ir==2&&hb_due);
+ key_receive=0;key_wake=0;assert(pm_sleep_enter()==PM_WAKE_REASON_NONE);assert(restored_uart==0&&restored_ir==2&&hb_due);
  {unsigned n=sleep_calls;key_receive=0;hb_due=0;physical_keys=3;assert(pm_sleep_enter()==PM_WAKE_REASON_KEYSCAN&&sleep_calls==n);physical_keys=0;}
  {uint8_t old;alarm_id=0;s_sleep_wake_tid=BR_TIMER_INVALID_HANDLER;pm_sleep_wake_timer_rearm();assert(s_sleep_wake_tid==0);old=s_sleep_alarm_generation;pm_sleep_wake_timer_rearm();pm_sleep_wake_timer_cb(old,0);assert(s_sleep_wake_tid!=BR_TIMER_INVALID_HANDLER);pm_sleep_wake_timer_cb(s_sleep_alarm_generation,0);assert(s_sleep_wake_tid==BR_TIMER_INVALID_HANDLER);}
- puts("sleep: key/heartbeat wake, BLE stack retained, V1.2 UART/IR restore, KEYSCAN preserved, DMA_CH2 pending cleanup PASS");return 0;}
+ puts("sleep: key/heartbeat wake, BLE stack retained, IR restore only (CAT1 by caller), KEYSCAN preserved, DMA_CH2 pending cleanup PASS");return 0;}

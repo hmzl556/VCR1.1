@@ -179,11 +179,23 @@ int main(void)
 
 		/*
 		 * RC-HS1：只有"握手失败引起的软件复位"才算累计失败。
-		 * 排除 POR/PIN/IWDG —— 这些是用户主动重判或看门狗复位，不应升级为锁定。
+		 * CTRLSTS 的 PINRSTF 在本板上实测恒置（软件复位后仍是 SFT|PIN），
+		 * 用「SFT && !(POR|PIN|IWDG)」永远为假，失败计数升不上去，
+		 * 握手失败会退化成无限复位环。
+		 * 改为复位前写 SRAM 标记（见 gmem.h 的 RST_DIAG_HS_ADDR），
+		 * 启动时凭「SFTRSTF 置位 + 标记命中」判定，与 PIN 位无关。
+		 * 这样 POR/IWDG/普通软件复位都不会被误计为握手失败。
 		 */
-		rc_hs_note_reset((uint8_t)(((rst & RCC_CTRLSTS_SFTRSTF) != 0u &&
-		                          (rst & (RCC_CTRLSTS_PORRSTF | RCC_CTRLSTS_PINRSTF |
-		                                 RCC_CTRLSTS_IWDGRSTF)) == 0u) ? 1u : 0u));
+		{
+			volatile uint32_t *hs = (volatile uint32_t *)RST_DIAG_HS_ADDR;
+			uint8_t hs_reset = 0u;
+
+			if ((rst & RCC_CTRLSTS_SFTRSTF) != 0u && *hs == RST_DIAG_HS_MAGIC) {
+				hs_reset = 1u;
+			}
+			*hs = 0u;                       /* 一次性消费，避免下次误判 */
+			rc_hs_note_reset(hs_reset);
+		}
 
 		/* HardFault_Handler 写在 SRAM 保留区（见 startup_br1601x.s）：
 		 *   [0]=0xDEADBEEF magic  [1]=reason  [2]=故障 PC */

@@ -141,10 +141,14 @@ static void pm_peripherals_sleep_shutdown(void)
 
 /**
  * @brief  Restore peripherals after waking from Sleep mode
+ * @note   CAT1 串口不在这里恢复：唤醒路径 pm_wakeup_handler() 紧接着就会调用
+ *         rc_cat1_init()，那里已经包含 USART1_CAT1_Init()。两处都调会让
+ *         GPIO/DMA/时钟白重配一遍（实测日志里 rcc_gpio_init 出现两次）。
+ *         若将来有调用方只走 pm_peripherals_sleep_restore() 而不走 rc_cat1_init()，
+ *         需要自行补 USART1_CAT1_Init()。
  */
 static void pm_peripherals_sleep_restore(void)
 {
-    USART1_CAT1_Init();
     irc_init();
 }
 

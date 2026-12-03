@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @file    pm_config.h
  * @brief   电源管理（PMU）可配置参数
  * @note    所有超时、连接参数均通过此文件的宏定义管理，
@@ -19,25 +19,29 @@ extern "C" {
  * 一、超时参数（单位：毫秒）
  *===========================================================================*/
 
-/**
- * @brief  工作态 → 待机态：无业务空闲超时
- * @note   业务包括：按键操作、语音开始/停止、对端数据下发、CAT1 数据
- *         范围建议：5000 ~ 15000 ms
- */
-#define PM_DEBUG_LONG_IDLE              1U   /* 1=联调期放宽到 1 小时；量产必须改回 0 */
+/*===========================================================================
+ * 休眠相关超时总开关
+ *   1U = 联调值：放宽到小时级，长时间联调不被休眠打断（功耗不达标）
+ *   0U = 设计值：量产必须用这个
+ *
+ * 改这一个宏即可同时切换下面三个超时，不需要再逐个改。
+ * （原名 PM_DEBUG_LONG_IDLE，只控制第一个；现改名为 PM_TIMING_DEBUG 并统一管三个）
+ *===========================================================================*/
+#define PM_TIMING_DEBUG                 0U
 
-#if PM_DEBUG_LONG_IDLE
-/* 联调阶段：1 小时内不会被待机打断，便于用手机 APP 从容操作 */
-#define PM_WORK_TO_STANDBY_MS         3600000U
+#if PM_TIMING_DEBUG
+#  define PM_WORK_TO_STANDBY_MS       3600000U   /* 1 小时         （设计值 30 秒） */
+#  define PM_STANDBY_TO_SLEEP_MS      9000000U   /* 总空闲 2.5 小时（设计值 90 秒） */
+#  define PM_SILENT_TO_SLEEP_MS        300000U   /* 5 分钟         （设计值 60 秒） */
 #else
-#define PM_WORK_TO_STANDBY_MS         30000U
+#  define PM_WORK_TO_STANDBY_MS         30000U   /* 30 秒：工作态 → 待机态 */
+#  define PM_STANDBY_TO_SLEEP_MS        90000U   /* 总空闲 90 秒：活动 → 休眠（跨工作态与待机态） */
+#  define PM_SILENT_TO_SLEEP_MS         60000U   /* 60 秒：静默态 → 休眠 */
 #endif
 
-/**
- * @brief  最后一次活动 → 休眠态：总空闲超时（测试阶段暂时 2.5 小时） * @note   从最后一次业务活动开始计时，跨工作态和待机态连续计算
- *         实际待在待机态的时长 = PM_STANDBY_TO_SLEEP_MS - PM_WORK_TO_STANDBY_MS
- */
-#define PM_STANDBY_TO_SLEEP_MS       9000000U /* 暂时 2.5 小时（9000 秒）；原值 90000U（90 秒） */
+/* 编译期校验：总空闲休眠必须晚于进入待机，否则待在待机态的时长为负 */
+typedef char pm_timing_order_check[
+    (PM_STANDBY_TO_SLEEP_MS > PM_WORK_TO_STANDBY_MS) ? 1 : -1];
 
 /**
  * @brief  回连态 → 休眠态：持续广播无连接超时（60 秒）
@@ -45,15 +49,6 @@ extern "C" {
  *         范围建议：30000 ~ 60000 ms
  */
 #define PM_RECONNECT_TIMEOUT_MS      60000U   /* 60 秒 */
-
-/**
- * @brief  静默态 → 休眠态：上电/唤醒后无按键超时（暂时 5 分钟）
- * @note   上电或休眠唤醒后若无绑定，进入静默态等待用户按组合键。
- *         超时无操作则进入休眠节省功耗。
- *         范围建议：30000 ~ 120000 ms
- */
-/* 临时调整 2026-10-22：原值 60000U；恢复说明见 docs/暂时改动文档.md。 */
-#define PM_SILENT_TO_SLEEP_MS          300000U
 
 /**
  * @brief  配对态 → 休眠态：广播无连接超时（30 秒）

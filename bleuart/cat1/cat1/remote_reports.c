@@ -1164,6 +1164,10 @@ int remote_report_poll(uint8_t *out, size_t buflen, uint16_t *outlen,
 #define REMOTE_TAG_11  0x11u
 #define REMOTE_TAG_0A  0x0Au   /* 心跳数据 (5G遥控器数据采集规范 V1.2) */
 
+/* 1=打印 Tag11 解密后 Value 的原始字节（可判定 DataID 0x04/0x05 是否下发），联调排查用 */
+#define RC_TAG11_RX_HEXDUMP   1
+#define RC_TAG11_RX_DUMP_MAX  40u   /* 单行最多打印的字节数 */
+
 /**
  * @brief  将 UploadIntervalSec 写入 CloudUploadPolicy 前 4 字节（大端）
  */
@@ -1207,6 +1211,19 @@ static int remote_parse_tag11_payload(const uint8_t *value_bytes, uint16_t value
     {
         return -1;
     }
+
+#if RC_TAG11_RX_HEXDUMP
+    {
+        uint16_t dump_len = (value_len > RC_TAG11_RX_DUMP_MAX) ? RC_TAG11_RX_DUMP_MAX : value_len;
+        uint16_t i;
+
+        co_printf("[RC   ] Tag11 rx len=%u:", (unsigned)value_len);
+        for (i = 0u; i < dump_len; i++) {
+            co_printf(" %02X", (unsigned)value_bytes[i]);
+        }
+        co_printf("%s\r\n", (value_len > dump_len) ? " .." : "");
+    }
+#endif
 
     memcpy(next_policy, cloud_policy, sizeof(next_policy));
     got_interval = 0u;

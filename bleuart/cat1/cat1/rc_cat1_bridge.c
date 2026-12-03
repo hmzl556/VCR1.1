@@ -25,6 +25,7 @@
 #include "qflash.h"
 #include "userhard.h"   /* LTE_EN_ON / LTE_EN_OFF / LTE_EN_IS_ON */
 #include "rc_hs.h"     /* RC-HS1 绑定握手：失败策略/锁定 */
+#include "gmem.h"      /* RST_DIAG_HS_ADDR/MAGIC：握手失败复位的 SRAM 标记 */
 #include "iwdg.h"      /* IWDG_ReloadKey：复位前喂狗 */
 
 #ifndef CAT1_MODEM_BOOT_DELAY_MS
@@ -559,6 +560,9 @@ static void rc_cat1_on_auth_fail(void)
 {
 	if (rc_hs_auth_fail_action() == RC_HS_ACTION_RESET) {
 		co_printf("[RC   ] handshake FAILED, system reset\r\n");
+		/* 写 SRAM 标记：本次复位由握手失败引起，启动时据此累计失败次数。
+		 * 不能依赖 CTRLSTS（PINRSTF 恒置，判据永远为假），见 gmem.h。 */
+		*(volatile uint32_t *)RST_DIAG_HS_ADDR = RST_DIAG_HS_MAGIC;
 		IWDG_ReloadKey();
 		NVIC_SystemReset();
 		return;
