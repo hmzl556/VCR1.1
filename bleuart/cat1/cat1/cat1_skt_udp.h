@@ -94,6 +94,24 @@ void cat1_skt_udp_drain_urc(void);
 /** @brief 是否已有未取走的 ECSORF PDU */
 uint8_t cat1_skt_udp_recv_pending(void);
 
+/**
+ * @brief  发起一条独立 AT 命令并开始等待应答（复用内部行/应答缓冲）
+ * @param  cmd               命令原文，不含 CR/LF
+ * @param  allow_error       1 = ERROR 也按 OK 收尾（调用方需自查应答文本）
+ * @param  wait_after_ok_ms  OK 后继续等 URC 的毫秒数；纯查询命令传 0
+ * @param  total_wait_ms     本事务总超时（毫秒），覆盖默认 4 s / 3 s
+ * @return 0 已发起；-1 参数非法或已有事务在进行
+ * @note   由 cat1_modem_step() 推进；结果经 cat1_skt_udp_last_rsp() 读取
+ */
+int cat1_skt_udp_at_cmd(const char *cmd, uint8_t allow_error,
+                        uint32_t wait_after_ok_ms, uint32_t total_wait_ms);
+
+/**
+ * @brief  上一次 AT 事务的应答原文（指向内部缓冲，调用方不得修改）
+ * @note   仅在下一次 AT 事务发起前有效
+ */
+const char *cat1_skt_udp_last_rsp(void);
+
 /** @brief 强制结束进行中的 AT 事务为 FAIL（OTA 看门狗用） */
 void cat1_skt_udp_force_fail_active(void);
 

@@ -14,6 +14,7 @@
 #include "udp_ota.h"         /* udp_ota_session_busy()              */
 #include "upg_session.h"     /* upg_session_busy() — 键值下载会话   */
 #include "remote_reports.h"  /* remote_queue_tag0A_heartbeat()      */
+#include "cat1_cellinfo.h"   /* V1.3：组帧前采集基站定位          */
 #include "pm_state.h"        /* pm_state_get — 待机态禁止执行业务   */
 #include "co_printf.h"
 
@@ -42,10 +43,18 @@ void heartbeat_init(void)
     co_printf("[HB] init, period=%u ms\r\n", (unsigned)s_period_ms);
 }
 
-void heartbeat_set_period_s(uint16_t period_s)
+void heartbeat_set_period_s(uint32_t period_s)
 {
     /* 服务器下发心跳间隔 (响应数据ID 6, 单位秒; 0=关闭) */
-    uint32_t new_period_ms = (uint32_t)period_s * 1000u;
+    uint32_t new_period_ms;
+
+    /* V1.3: 数据ID6 为 4 字节，秒→毫秒换算需防溢出（上限 4294967 s ≈ 49 天） */
+    if (period_s > 4294967ul) {
+        co_printf("[HB] period %lu s clamped to 4294967 s\r\n",
+                  (unsigned long)period_s);
+        period_s = 4294967ul;
+    }
+    new_period_ms = period_s * 1000u;
 
     if (new_period_ms == s_period_ms) {
         /* ★ 同值不重排: 规范要求所有上行响应的 DataID6 都返回间隔,
@@ -70,7 +79,7 @@ void heartbeat_set_period_s(uint16_t period_s)
     }
 
     s_next_due_ms = app_now_ms() + s_period_ms;
-    co_printf("[HB] period updated: %u s\r\n", (unsigned)period_s);
+    co_printf("[HB] period updated: %lu s\r\n", (unsigned long)period_s);
 }
 
 uint32_t heartbeat_get_period_s(void)
@@ -115,7 +124,7 @@ void heartbeat_poll(void)
     /*
      * ★ 待机态禁止执行业务: 待机分支没有 rc_cat1_poll, 若在待机态
      * power_up, 模组开着机进 boot delay 却无人推进 → 永远卡在
-     * "boot delay 2000 ms" (实测)。由待机分支的 due/pending 检查
+     * "boot delay ... ms" (实测)。由待机分支的 due/pending 检查
      * 先切回工作态, 下一轮再执行。
      */
     if (pm_state_get() == PM_STATE_STANDBY) {
@@ -138,7 +147,15 @@ void heartbeat_poll(void)
     }
 
     if (rc_cat1_udp_is_ready() != 0u) {
-        /* 模组已在线: 直接组帧入队, tx 步骤随即发出 */
+        /*
+         * V1.3：Tag0x0A 每次心跳必带定位字段，组帧前必须先采集。
+         * 采集由 rc_cat1_poll_core() 里的 cat1_cellinfo_poll() 推进；
+         * request() 在刚采到样本的短窗口内会复用，避免与同轮 Tag0x01 重复采集。
+         */
+        cat1_cellinfo_request();
+        if (cat1_cellinfo_busy() != 0u) {
+            return;                 /* 采集进行中，下轮再来 */
+        }
         if(remote_queue_tag0A_heartbeat()==REMOTE_QUEUE_OK){
             s_pending=0u;
             co_printf("[HB] heartbeat tick: queued Tag0x0A (modem ready)\r\n");
@@ -158,16 +175,16 @@ void heartbeat_poll(void)
 
 /**
  * @brief  UDP 就绪回调 (rc_cat1_on_setup_ok 调用): 补发挂起的心跳帧
+ * @note   V1.3 起不能在此组帧：Tag0x0A 需先采集定位信息，而 setup 完成
+ *         回调里不宜插 AT 事务。改为置 pending 交回 heartbeat_poll()。
  */
 void heartbeat_on_udp_ready(void)
 {
     if (s_pending != 2u) {
         return;
     }
-    if(remote_queue_tag0A_heartbeat()==REMOTE_QUEUE_OK){
-        s_pending=0u;
-        co_printf("[HB] UDP ready: queued Tag0x0A\r\n");
-    }else s_pending=1u; /* Keep it pending and retry once queue space returns. */
+    s_pending = 1u;
+    co_printf("[HB] UDP ready: defer Tag0x0A until cellinfo ready\r\n");
 }
 
 /**
@@ -185,7 +202,9 @@ uint8_t heartbeat_needs_cat1_poll(void)
         return 0u;
     }
     if (rc_cat1_udp_is_ready() != 0u) {
-        return 0u;
+        /* V1.3：已在线但仍在等定位采集时，必须继续推进 poll 才能走完 AT，
+         * 否则 BLE 活跃期间采集会被 50ms 门控饿死，心跳迟迟组不了帧。 */
+        return cat1_cellinfo_busy();
     }
     return 1u;
 }

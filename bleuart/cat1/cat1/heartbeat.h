@@ -33,7 +33,7 @@ void heartbeat_init(void);
  * 值变化时更新周期并重新排程; 同值(所有上行响应都会带该字段的
  * 常规回声)不重排, 避免倒计时被任意上报反复清零。
  */
-void heartbeat_set_period_s(uint16_t period_s);
+void heartbeat_set_period_s(uint32_t period_s);
 
 /** Current effective heartbeat interval in seconds; 0 means disabled. */
 uint32_t heartbeat_get_period_s(void);

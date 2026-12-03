@@ -30,6 +30,8 @@ typedef enum {
 typedef enum {
 	SETUP_PHASE_IDLE = 0,
 	SETUP_PHASE_CSCON,
+	SETUP_PHASE_ATE0_PENDING,   /* 关回显：模组默认 ATE1 会污染 ICCID/ECSOCR 解析 */
+	SETUP_PHASE_ATE0,
 	SETUP_PHASE_RCHS_PENDING,   /* RC-HS1 绑定握手：准备发挑战 */
 	SETUP_PHASE_RCHS,           /* RC-HS1 绑定握手：等应答 */
 	SETUP_PHASE_CEREG,
@@ -1292,25 +1294,44 @@ static void cat1_setup_log_rsp(const char *tag)
 static int cat1_setup_parse_ecsocr_id(void)
 {
 	const char *p = s_modem_rsp;
-	char *end;
-	long id;
 
 	while (p != NULL && *p != '\0') {
+		const char *line_end;
+
 		while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t') {
 			p++;
 		}
-		if (*p == '\0') {
-			break;
+		if (*p == '\0' || *p == 'O') {
+			break;                          /* 结束，或 "OK"（无 id） */
 		}
-		if (*p == 'O') {
-			break;
+		line_end = p;
+		while (*line_end != '\0' && *line_end != '\r' && *line_end != '\n') {
+			line_end++;
 		}
-		id = strtol(p, &end, 10);
-		if (end > p && id >= 0 && id <= 254) {
-			s_sock_id = (uint8_t)((unsigned long)id);
-			return 0;
+		/*
+		 * ATE1 回显行 "AT+ECSOCR=DGRAM,17,0,1" 里同样有数字（17/0/1），
+		 * 直接扫数字会误取成 socket id；整行跳过。回显关闭时不会出现。
+		 */
+		if ((line_end - p) >= 2 && p[0] == 'A' && p[1] == 'T') {
+			p = line_end;
+			continue;
 		}
-		p = end;
+		while (p < line_end && (*p < '0' || *p > '9')) {
+			p++;
+		}
+		if (p < line_end) {
+			char *end;
+			long id = strtol(p, &end, 10);
+
+			if (id >= 0 && id <= 254) {
+				s_sock_id = (uint8_t)((unsigned long)id);
+				return 0;
+			}
+			/* 保证每轮至少前进 1 字节，绝不原地死循环 */
+			p = (end > p) ? end : p + 1;
+			continue;
+		}
+		p = line_end;                       /* 本行无数字：换下一行 */
 	}
 
 	co_printf("[CAT1 UDP] bad ECSOCR id rsp: %s\r\n", s_modem_rsp);
@@ -1393,6 +1414,16 @@ static int cat1_setup_issue_cscon(void)
 	return CAT1_SETUP_BUSY;
 }
 
+static int cat1_setup_issue_ate0(void)
+{
+	strncpy(s_modem_line, "ATE0", sizeof(s_modem_line) - 1u);
+	s_modem_line[sizeof(s_modem_line) - 1u] = '\0';
+	cat1_send_at_line(s_modem_line);
+	cat1_modem_begin_wait(s_modem_rsp, (unsigned)sizeof(s_modem_rsp), 1u, 0u);
+	s_setup_phase = SETUP_PHASE_ATE0;
+	return CAT1_SETUP_BUSY;
+}
+
 static int cat1_setup_issue_cereg(void)
 {
 	strncpy(s_modem_line, "AT+CEREG=0", sizeof(s_modem_line) - 1u);
@@ -1449,6 +1480,23 @@ static void cat1_iccid_capture_from_rsp(const char *rsp)
 	 * 跳过后从冒号后的卡号原文开始收集。
 	 */
 	p += 7u;
+	/*
+	 * ATE1 回显行 "AT+ECICCID" 里也含关键字，直接收集只会得到 0 个字符
+	 * （实测 "ICCID capture incomplete (0 chars)"）。先定位到首个 ':' 之后
+	 * 的卡号原文；无冒号时按原逻辑原样收集。
+	 */
+	{
+		const char *q = p;
+		unsigned guard = 0u;
+
+		while (*q != '\0' && *q != ':' && guard < 32u) {
+			q++;
+			guard++;
+		}
+		if (*q == ':') {
+			p = q + 1;
+		}
+	}
 	/*
 	 * 卡号原文可含字母(实测含 F/D): 原样保存。
 	 * 传输编码待与服务器协商: BCD10 带不了字母, 拟改 HEX,
@@ -1572,7 +1620,18 @@ static void cat1_setup_on_diag_done(setup_phase_t phase, uint8_t ok)
 	switch (phase) {
 	case SETUP_PHASE_CSCON:
 		cat1_setup_log_rsp("AT+CSCON=1");
-		/* CSCON 已证明串口可用，再做绑定握手；关闭总开关时直接跳过 */
+		/*
+		 * CSCON 已证明串口可用：先关模组回显再做后续诊断。
+		 * 模组默认 ATE1，回显会污染 AT+ECICCID / AT+ECSOCR 的应答解析，
+		 * 并占掉 RX 环余量（环按无回显设计，见 CAT1_UART_RX_RING_CAP）。
+		 * 实测(2026-12-03)本模组固件会回 OK 但**不回显关闭**，因此
+		 * ICCID/ECSOCR 两条解析必须保持"抗回显"，不能依赖这句生效。
+		 */
+		s_setup_phase = SETUP_PHASE_ATE0_PENDING;
+		break;
+	case SETUP_PHASE_ATE0:
+		cat1_setup_log_rsp("ATE0");
+		/* CSCON+ATE0 已证明串口可用，再做绑定握手；关闭总开关时直接跳过 */
 		s_setup_phase = (RCHS_ENFORCE != 0u) ? SETUP_PHASE_RCHS_PENDING
 		                                        : SETUP_PHASE_CEREG;
 		break;
@@ -1667,7 +1726,8 @@ int cat1_skt_udp_setup_step(void)
         if (mr == CAT1_MODEM_OK && s_setup_phase == SETUP_PHASE_CSCON &&
             s_baud_phase == BAUD_SYNC_INIT) s_baud_phase = BAUD_SYNC_DONE;
 		if (mr == CAT1_MODEM_FAIL) {
-			if (s_setup_phase == SETUP_PHASE_CSCON || s_setup_phase == SETUP_PHASE_CEREG
+			if (s_setup_phase == SETUP_PHASE_CSCON || s_setup_phase == SETUP_PHASE_ATE0
+			    || s_setup_phase == SETUP_PHASE_CEREG
 			    || s_setup_phase == SETUP_PHASE_CSQ || s_setup_phase == SETUP_PHASE_ICCID
 			    || s_setup_phase == SETUP_PHASE_FREQ || s_setup_phase == SETUP_PHASE_CCLK
 			    || s_setup_phase == SETUP_PHASE_CGPADDR || s_setup_phase == SETUP_PHASE_CLOSE) {
@@ -1703,7 +1763,8 @@ int cat1_skt_udp_setup_step(void)
 		}
 
 		if (mr == CAT1_MODEM_OK) {
-			if (s_setup_phase == SETUP_PHASE_CSCON || s_setup_phase == SETUP_PHASE_CEREG
+			if (s_setup_phase == SETUP_PHASE_CSCON || s_setup_phase == SETUP_PHASE_ATE0
+			    || s_setup_phase == SETUP_PHASE_CEREG
 			    || s_setup_phase == SETUP_PHASE_CSQ || s_setup_phase == SETUP_PHASE_ICCID
 			    || s_setup_phase == SETUP_PHASE_FREQ || s_setup_phase == SETUP_PHASE_CCLK
 			    || s_setup_phase == SETUP_PHASE_CGPADDR || s_setup_phase == SETUP_PHASE_CLOSE) {
@@ -1756,6 +1817,9 @@ int cat1_skt_udp_setup_step(void)
 	}
 	if (s_setup_phase == SETUP_PHASE_RCHS_PENDING) {
 		return cat1_setup_issue_rchs();
+	}
+	if (s_setup_phase == SETUP_PHASE_ATE0_PENDING) {
+		return cat1_setup_issue_ate0();
 	}
 	if (s_setup_phase == SETUP_PHASE_CEREG) {
 		return cat1_setup_issue_cereg();
@@ -1855,6 +1919,26 @@ uint8_t cat1_skt_udp_rchs_probe_finish(cat1_modem_result_t mr)
 		ok = rc_hs_verify((uint8_t)RCHS_KEY_ID, s_rchs_nonce, resp);
 	}
 	return ok;
+}
+
+int cat1_skt_udp_at_cmd(const char *cmd, uint8_t allow_error,
+                        uint32_t wait_after_ok_ms, uint32_t total_wait_ms)
+{
+	if (cmd == NULL || cmd[0] == '\0' || s_at_active != 0u) {
+		return -1;
+	}
+	strncpy(s_modem_line, cmd, sizeof(s_modem_line) - 1u);
+	s_modem_line[sizeof(s_modem_line) - 1u] = '\0';
+	cat1_send_at_line(s_modem_line);
+	cat1_modem_begin_wait(s_modem_rsp, (unsigned)sizeof(s_modem_rsp),
+	                      allow_error, wait_after_ok_ms);
+	s_at_total_wait_ms = total_wait_ms;
+	return 0;
+}
+
+const char *cat1_skt_udp_last_rsp(void)
+{
+	return s_modem_rsp;
 }
 
 cat1_modem_result_t cat1_skt_udp_send_begin(const uint8_t *payload, uint16_t len)

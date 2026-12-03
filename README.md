@@ -315,3 +315,14 @@ KEY15不允许进入学习、保存或加载学习数据，也不发送红外；
 ## 2026-10-24 最终组合键调整
 
 当前仅保留 KEY14＋KEY3 机顶盒蓝牙配对、KEY9＋KEY3 解配、KEY8＋KEY14 待恢复出厂三组（均长按3秒）；旧左键入口及电视用户码切换停用。KEY1 学习、KEY10 检查OTA长按5秒继续保留。操作以 `当前按键操作说明.md` 为准，前文历史组合记录不代表当前入口。
+
+## 2026-12-02 CAT1：断电释放 UART 引脚、CSCON 后关回显
+
+实机日志显示两类 `[RST ] ctrlsts=0x00000008 PIN`（纯 PINRSTF，无 IWDG/SFT）：一是唤醒后 ECSOCR 首次射频，二是 `[RC ] CAT1 power OFF` 之后约 0.4 s（后者约 7 s 一循环，导致心跳发不出）。第二条改为软件可验证的假设并按此修改：
+
+- 新增 `USART1_CAT1_PinsRelease()`（cat1_usart1.c/.h）：关 USART1 收发与 DMA 请求、清 ORE/NVIC pending，PA4 先压低 ODR 再切**输出低**，PA5 切**无上拉输入**。`rc_cat1_power_down()` 在 `LTE_EN_OFF()` 后调用，避免 AF 推挽的高电平经已断电模组 RXD 的 ESD 二极管反向灌电拉低 VDD。AF 由下次上电的 `rc_cat1_init() → USART1_CAT1_Init()` 恢复。实测两次断电后不再复位。
+- 模组回显（ATE1）在唤醒会话为开、冷启动为关，且回显行会破坏解析：`AT+ECICCID` 回显导致 `ICCID capture incomplete (0 chars)`；`AT+ECSOCR=DGRAM,17,0,1` 回显会让旧解析在 `p = end` 原地死循环（现被射频复位掩盖，电源修好后必然触发 IWDG）。因此 setup 在 `AT+CSCON=1` 之后先发 `ATE0`（新增 `SETUP_PHASE_ATE0_PENDING/ATE0`，`allow_error=1` 不容错失败阻塞），并加固两处解析：ECICCID 定位首个 `:` 后的卡号；ECSOCR 整行跳过 `AT` 回显行、每轮强制前进。
+
+回归：`python tools/test_base_merge.py` 17 组全通过（含新增 ATE1 回显 ICCID/ECSOCR id、脏行不死循环、CSCON→ATE0→CEREG 顺序）；其中 baud_sync 组已按 ATE0 更新时序断言。
+
+另：`CAT1_MODEM_BOOT_DELAY_MS` 由 2000 改为 **3000**（rc_cat1_bridge.c）。实机唤醒会话在 2 s 时模组尚未附着，导致 `+CCLK: 2000/01/01` 解析失败、`AT+CGATT?` 首查为 0；加到 3 s 后首条诊断即有效，省一次 CGATT 重试并避免冷启动首帧头退化。射频时刻的 PIN 复位本次未处理，仍需硬件电源余量或 `CAT1_CREATE_QUIET_MS` 加大，详见 `docs/遥控器随机重启问题分析-20261201.md`。

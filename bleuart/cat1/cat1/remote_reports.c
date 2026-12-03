@@ -9,6 +9,7 @@
 #include "rc_protocol.h"
 #include "cat1_time_sync.h"
 #include "cat1_skt_udp.h"   /* cat1_iccid_get_raw — 心跳 Tag0x0A SIM 卡号 */
+#include "cat1_cellinfo.h"  /* V1.3 基站定位字段追加（Tag0x01 9~16 / Tag0x0A 3~10） */
 #include "bat_adc.h"        /* bat_get_level_percent — 统一电量缓存    */
 #include "heartbeat.h"      /* heartbeat_set_period_s — Tag11 数据ID6  */
 #include "udp_ota.h"
@@ -19,6 +20,16 @@
 
 #include <string.h>
 #include <stdlib.h>
+
+/** V1.3 Tag0x01 Value 上限（V1.2 的 50 + 定位字段 33） */
+#define TAG01_VALUE_MAX        (50u + CAT1_CELLINFO_TOTAL_LEN)
+/** V1.3 Tag0x01 首个定位数据ID */
+#define TAG01_FIRST_CELL_ID    9u
+
+/** V1.3 Tag0x0A Value 上限（V1.2 的 30 + 定位字段 33） */
+#define TAG0A_VALUE_MAX        (30u + CAT1_CELLINFO_TOTAL_LEN)
+/** V1.3 Tag0x0A 首个定位数据ID */
+#define TAG0A_FIRST_CELL_ID    3u
 
 #ifndef REMOTE_REPORT_FIXED_TIME_BCD // 2000 0101 000000
 #define REMOTE_REPORT_FIXED_TIME_BCD  { 0x00u, 0x01u, 0x01u, 0x00u, 0x00u, 0x00u }
@@ -180,19 +191,23 @@ static int remote_recover_date(uint8_t id, const uint8_t *bad, uint8_t out[6])
 
 static uint8_t remote_tag01_width(uint8_t id)
 {
-    static const uint8_t widths[9] = {3,1,2,1,6,6,1,20,1};
-    return id < 9U ? widths[id] : 0U;
+    /* 0~8：V1.2 设备信息；9~16：V1.3 基站定位 8 字段
+     * （mcc/mnc/tac/cellid/earfcn/pci/rsrp/rsrq，须与 cat1_cellinfo 写入顺序一致） */
+    static const uint8_t widths[17] = {3, 1, 2, 1, 6, 6, 1, 20, 1,
+                                       3, 2, 4, 8, 3, 2, 2, 1};
+    return id < 17U ? widths[id] : 0U;
 }
 
 static int remote_tag01_status(const uint8_t *v, uint16_t n, uint8_t *status)
 {
-    uint16_t pos = 0U, seen = 0U;
+    uint16_t pos = 0U;
+    uint32_t seen = 0U;   /* id 最大 16，16 位掩码会丢失 id16 的重复检测 */
     uint8_t id, w;
     *status = 0xFFU;
     while (pos < n) {
         id = v[pos++]; w = remote_tag01_width(id);
-        if (!w || w > n - pos || (seen & (1U << id))) return -1;
-        seen |= (uint16_t)(1U << id);
+        if (!w || w > n - pos || (seen & (1UL << id))) return -1;
+        seen |= (1UL << id);
         if (id == 3U) { if (v[pos] > 2U) return -1; *status = v[pos]; }
         pos = (uint16_t)(pos + w);
     }
@@ -329,41 +344,48 @@ static int remote_build_tag01_value(uint8_t *value, uint16_t *value_len)
     memcpy(iccid_field, iccid_raw, iccid_len);
     batt = bat_get_level_percent();
 
-    /* User-confirmed: retain both configured dates regardless of status (50B).
-     * Unconfigured all-zero dates retain the prior omission policy. */
-    if (remote_value_append(value, &len, 50u, 0x00u, region, 3u) != 0)
+    /*
+     * V1.3: 数据ID 9~16 为基站定位字段（mcc/mnc/tac/cellid/earfcn/pci/rsrp/rsrq），
+     * 共 33 B；因此 Value 上限由 50 提升到 83。
+     * 采集失败时 cat1_cellinfo_append() 填 0，Length 恒定。
+     */
+    if (remote_value_append(value, &len, TAG01_VALUE_MAX, 0x00u, region, 3u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 50u, 0x01u, &model, 1u) != 0)
+    if (remote_value_append(value, &len, TAG01_VALUE_MAX, 0x01u, &model, 1u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 50u, 0x02u, sw, 2u) != 0)
+    if (remote_value_append(value, &len, TAG01_VALUE_MAX, 0x02u, sw, 2u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 50u, 0x03u, &status, 1u) != 0)
+    if (remote_value_append(value, &len, TAG01_VALUE_MAX, 0x03u, &status, 1u) != 0)
     {
         return -1;
     }
-    if (active_present && remote_value_append(value, &len, 50u, 0x04u, active, 6u) != 0)
+    if (active_present && remote_value_append(value, &len, TAG01_VALUE_MAX, 0x04u, active, 6u) != 0)
     {
         return -1;
     }
-    if (inactive_present && remote_value_append(value, &len, 50u, 0x05u, inactive, 6u) != 0)
+    if (inactive_present && remote_value_append(value, &len, TAG01_VALUE_MAX, 0x05u, inactive, 6u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 50u, 0x06u, &network, 1u) != 0)
+    if (remote_value_append(value, &len, TAG01_VALUE_MAX, 0x06u, &network, 1u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 50u, 0x07u, iccid_field, 20u) != 0)
+    if (remote_value_append(value, &len, TAG01_VALUE_MAX, 0x07u, iccid_field, 20u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 50u, 0x08u, &batt, 1u) != 0)
+    if (remote_value_append(value, &len, TAG01_VALUE_MAX, 0x08u, &batt, 1u) != 0)
+    {
+        return -1;
+    }
+    if (cat1_cellinfo_append(value, &len, TAG01_VALUE_MAX, TAG01_FIRST_CELL_ID) != 0)
     {
         return -1;
     }
@@ -538,7 +560,7 @@ int remote_get_local_sw_version_bcd(uint16_t *out_ver)
  */
 int remote_queue_tag01_status(void)
 {
-    uint8_t value[64];
+    uint8_t value[TAG01_VALUE_MAX];
     uint16_t value_len;
 
     if (remote_build_tag01_value(value, &value_len) != 0)
@@ -584,8 +606,9 @@ int remote_queue_tag10_key(uint8_t key_code)
 }
 
 /**
- * @brief  组装 Tag0x0A 心跳 Value (5G遥控器数据采集规范 V1.2):
- *         DataID0 操作时间 BCD6 + DataID1 SIM卡号 BCD10 + DataID2 电量 1B
+ * @brief  组装 Tag0x0A 心跳 Value (5G遥控器数据采集规范 V1.3):
+ *         DataID0 操作时间 BCD6 + DataID1 SIM卡号 BYTE[20] + DataID2 电量 1B
+ *         + DataID3~10 基站定位字段（33 B）
  * @return 0 成功；-1 失败
  */
 static int remote_build_tag0A_value(uint8_t *value, uint16_t *value_len)
@@ -615,20 +638,24 @@ static int remote_build_tag0A_value(uint8_t *value, uint16_t *value_len)
     }
     memcpy(iccid_field, iccid_raw, iccid_len);
 
-    /* Value 固定 30B: (DataID+时间 7B) + (DataID+SIM 21B) + (DataID+电量 2B) */
-    if (remote_value_append(value, &len, 30u, 0x00u, time_bcd, 6u) != 0)
+    /* V1.3: 基础字段 30 B + 定位字段 33 B = 63 B */
+    if (remote_value_append(value, &len, TAG0A_VALUE_MAX, 0x00u, time_bcd, 6u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 30u, 0x01u, iccid_field, 20u) != 0)
+    if (remote_value_append(value, &len, TAG0A_VALUE_MAX, 0x01u, iccid_field, 20u) != 0)
     {
         return -1;
     }
-    if (remote_value_append(value, &len, 30u, 0x02u, &batt, 1u) != 0)
+    if (remote_value_append(value, &len, TAG0A_VALUE_MAX, 0x02u, &batt, 1u) != 0)
     {
         return -1;
     }
-    if (len != 30u)
+    if (cat1_cellinfo_append(value, &len, TAG0A_VALUE_MAX, TAG0A_FIRST_CELL_ID) != 0)
+    {
+        return -1;
+    }
+    if (len != TAG0A_VALUE_MAX)
     {
         return -1;
     }
@@ -642,7 +669,7 @@ static int remote_build_tag0A_value(uint8_t *value, uint16_t *value_len)
  */
 int remote_queue_tag0A_heartbeat(void)
 {
-    uint8_t value[64];
+    uint8_t value[TAG0A_VALUE_MAX];
     uint16_t value_len = 0u;
 
     if (remote_build_tag0A_value(value, &value_len) != 0)
@@ -1172,7 +1199,7 @@ static int remote_parse_tag11_payload(const uint8_t *value_bytes, uint16_t value
     uint8_t got_ota_sw;
     uint8_t got_ota_pkts;
     uint8_t got_heartbeat;
-    uint16_t heartbeat_period_s=0u;
+    uint32_t heartbeat_period_s=0u;
     uint16_t ota_sw_version;
     uint16_t ota_total_packets;
 
@@ -1268,15 +1295,17 @@ static int remote_parse_tag11_payload(const uint8_t *value_bytes, uint16_t value
                 pos += 2u;
                 break;
             case 0x06u:
-                /* 心跳间隔 (秒, 2B BE; 0=关闭) — 热更新 heartbeat 周期 */
-                if (remain < 2u)
+                /* 心跳间隔 (秒, V1.3 起为 4B BE; 0=关闭) — 热更新 heartbeat 周期 */
+                if (remain < 4u)
                 {
                     return -1;
                 }
-                heartbeat_period_s=(uint16_t)(((uint16_t)value_bytes[pos] << 8)
-                    | value_bytes[pos + 1u]);
+                heartbeat_period_s = (((uint32_t)value_bytes[pos] << 24)
+                    | ((uint32_t)value_bytes[pos + 1u] << 16)
+                    | ((uint32_t)value_bytes[pos + 2u] << 8)
+                    | (uint32_t)value_bytes[pos + 3u]);
                 got_heartbeat = 1u;
-                pos += 2u;
+                pos += 4u;
                 break;
             default:
                 return -1;

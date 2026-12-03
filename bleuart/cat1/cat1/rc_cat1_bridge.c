@@ -2,6 +2,7 @@
 #include "rc_cat1_bridge.h"
 #include "cat1_usart1.h"
 #include "cat1_skt_udp.h"
+#include "cat1_cellinfo.h"  /* V1.3 基站定位采集：Tag0x01/0x0A 组帧前先采 */
 #include "cat1_udp_config.h"
 #include "remote_reports.h"
 #include "task_keyscan.h"
@@ -27,7 +28,13 @@
 #include "iwdg.h"      /* IWDG_ReloadKey：复位前喂狗 */
 
 #ifndef CAT1_MODEM_BOOT_DELAY_MS
-#define CAT1_MODEM_BOOT_DELAY_MS  2000u		//启动CAT1之前的上电等待时间
+/*
+ * 模组上电到首条 AT 的等待。
+ * 2000 ms 实测偏短：唤醒路径首查 AT+CGATT? 返回 0、AT+CCLK? 还是 2000/01/01
+ * （模组尚未附着），随后要靠 2 s 重试和多一次网络交互补回来。
+ * 3000 ms 让模组完成启动+注册，首条诊断即有效。
+ */
+#define CAT1_MODEM_BOOT_DELAY_MS  3000u		//启动CAT1之前的上电等待时间
 #endif
 
 #ifndef CAT1_SETUP_RETRY_MS
@@ -57,6 +64,8 @@ static uint32_t s_inflight_pack_index;
 static uint32_t s_setup_retry_ms;
 static uint8_t  s_sktsend_fail_streak;
 static uint8_t  s_tag01_queued;
+/** V1.3：Tag0x01 已请求采集、等待完成后组帧 */
+static uint8_t  s_tag01_wait_cell;
 static uint8_t  s_manual_tag01_pending;
 /** BUSY 孤儿监视：无 pending/队列/inflight 时超时强制 ERROR，避免 STB 永久卡死 */
 static uint32_t s_busy_orphan_ms;
@@ -341,6 +350,7 @@ void rc_cat1_init(void)
 	s_setup_retry_ms = 0u;
 	s_sktsend_fail_streak = 0u;
 	s_tag01_queued = 0u;
+	s_tag01_wait_cell = 0u;
     s_manual_tag01_pending = 0u;
 	s_busy_orphan_ms = 0u;
 	s_uplink_ok_logged = 0u;
@@ -403,6 +413,7 @@ static void rc_cat1_udp_rebuild(const char *reason)
 	s_silent_rebuild_pending = 0u;
 	/* 重建成功后重新发 Tag01 探活 NAT/下行 */
 	s_tag01_queued = 0u;
+	s_tag01_wait_cell = 0u;
 
 	s_udp_ready = 0u;
     s_setup_started_ms = rc_cat1_now_ms();
@@ -469,6 +480,31 @@ uint8_t rc_cat1_request_upgrade_check(void)
     return 1u;
 }
 
+/*
+ * V1.3：Tag0x01 组帧前必须先采集基站定位信息。
+ * 本函数把「请求采集 → 等待完成 → 组帧入队」的三段状态放在主轮询里推进，
+ * 避免在 setup 完成回调里插入 AT 事务。
+ */
+static void rc_cat1_tag01_frame_poll(void)
+{
+	if (s_tag01_wait_cell == 0u) {
+		return;
+	}
+	if (s_udp_ready == 0u || s_tx_waiting != 0u || cat1_modem_is_busy() != 0u) {
+		return;
+	}
+	cat1_cellinfo_request();
+	if (cat1_cellinfo_busy() != 0u) {
+		return;     /* 采集进行中，下轮再来 */
+	}
+	if (remote_queue_tag01_status() == 0) {
+		s_tag01_wait_cell = 0u;
+		s_tag01_queued = 1u;
+		s_manual_tag01_pending = 0u;
+		co_printf("[RC   ] Tag01 queued (cellinfo ready)\r\n");
+	}
+}
+
 /* Called only after UDP setup, never enqueue into an unready socket. */
 static void rc_cat1_manual_check_poll(void)
 {
@@ -478,6 +514,8 @@ static void rc_cat1_manual_check_poll(void)
         return;
     }
     if (s_udp_ready == 0u || s_tx_waiting != 0u || cat1_modem_is_busy() != 0u) return;
+    cat1_cellinfo_request();
+    if (cat1_cellinfo_busy() != 0u) return;
     if (remote_queue_tag01_status() == 0) {
         s_manual_tag01_pending = 0u;
         co_printf("[OTA  ] manual Tag01 queued\r\n");
@@ -495,14 +533,10 @@ static void rc_cat1_on_setup_ok(void)
 	co_printf("[RC   ] CAT1 UDP ready\r\n");
 	udp_ota_on_udp_ready();
 	if (s_tag01_queued == 0u) {
-		if (remote_queue_tag01_status() != 0) {
-			co_printf("[RC   ] Tag01 queue fail\r\n");
-		} else {
-			s_tag01_queued = 1u;
-            /* The normal post-setup Tag01 also fulfills a manual request. */
-            s_manual_tag01_pending = 0u;
-			co_printf("[RC   ] Tag01 queued (probe after setup)\r\n");
-		}
+		/* V1.3：位置字段需真实值，Tag0x01 延后到采集完成后由
+		 * rc_cat1_tag01_frame_poll() 组帧入队。 */
+		s_tag01_wait_cell = 1u;
+		co_printf("[RC   ] Tag01 deferred until cellinfo ready\r\n");
 	}
 	/* 心跳挂起补发: 在 UDP 就绪瞬间入队 (提前入队会被建链期误发丢失) */
 	heartbeat_on_udp_ready();
@@ -1028,6 +1062,7 @@ static void rc_cat1_poll_core(uint8_t ota_exclusive)
 {
 	uint32_t now_ms;
 	cat1_modem_result_t mr;
+	uint8_t cell_was_running = 0u;
 #if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
 	uint8_t probe_active = 0u;
 #endif
@@ -1117,6 +1152,10 @@ static void rc_cat1_poll_core(uint8_t ota_exclusive)
 	rc_cat1_rchs_probe_try(rc_cat1_now_ms());
 #endif
 	rc_cat1_manual_check_poll();
+	/* V1.3：Tag0x01 延后组帧（含采集请求），须在 cellinfo_poll 之前 */
+	rc_cat1_tag01_frame_poll();
+	/* 采集：REQUESTED 时在此发起 AT，由下面的 cat1_modem_step 推进 */
+	cat1_cellinfo_poll();
 	(void)udp_ota_poll_stall_pause();
 	if (udp_ota_take_pause_event() != 0u) {
 		rc_cat1_on_ota_paused_release();
@@ -1131,7 +1170,22 @@ static void rc_cat1_poll_core(uint8_t ota_exclusive)
 #if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
 	probe_active = cat1_skt_udp_rchs_probe_active();
 #endif
+	/* 采集是否在途：据此判断本次 OK 就是采样结果（不能只看 on_result 之后的状态） */
+	cell_was_running = cat1_cellinfo_busy();
 	mr = cat1_modem_step();
+	/* 采集事务的结果回收（非本次事务则内部忽略） */
+	cat1_cellinfo_on_result(mr);
+	/*
+	 * 采样刚成功时 s_modem_rsp 仍是本条 ECBCINFO 应答；本函数尾部会为待发
+	 * Tag10 发起 ECSOST，begin_wait 会清空 s_modem_rsp，届时 cell_write_real()
+	 * 找不到 "+ECBCINFOSC:" 只能回退 cell_write_zero()，定位字段静默变全 '0'。
+	 * 故在此刻让等待方立即取用样本组帧。
+	 */
+	if (cell_was_running != 0u && cat1_cellinfo_state() == CAT1_CELLINFO_DONE_OK) {
+		rc_cat1_manual_check_poll();
+		rc_cat1_tag01_frame_poll();
+		heartbeat_poll();
+	}
 #if (RCHS_ENFORCE != 0u) && (RCHS_PERIODIC_ENABLE != 0u)
 	if (probe_active != 0u && mr != CAT1_MODEM_BUSY) {
 		if (cat1_skt_udp_rchs_probe_finish(mr) == 0u) {
@@ -1246,6 +1300,7 @@ void rc_cat1_power_down(void)
 
 	/* 3. 重置所有 CAT1/UDP 软件状态 */
 	cat1_skt_udp_setup_reset();
+	cat1_cellinfo_reset();
 	s_udp_ready      = 0u;
 	s_cat1_booting   = 0u;
 	s_cat1_boot_ms   = 0u;
@@ -1255,6 +1310,7 @@ void rc_cat1_power_down(void)
 	s_inflight_ota   = 0u;
 	s_setup_retry_ms = 0u;
 	s_tag01_queued   = 0u;
+	s_tag01_wait_cell = 0u;
     s_manual_tag01_pending = 0u;
 	s_busy_orphan_ms = 0u;
 	s_uplink_ok_logged = 0u;
@@ -1289,17 +1345,6 @@ void rc_cat1_power_up(void)
 	uint16_t saved_pending_tlv_len  = s_pending_tlv_len;
 	uint32_t saved_pending_pack_idx = s_pending_pack_index;
 
-	/* 电池已到 LDO 压差下限：4G 的 2A 峰值会把供电拉塌（现场表现为
-	 * [RST] PIN 复位）。此时放弃 CAT1 联网，只保留红外/蓝牙按键功能。 */
-	if (bat_is_critical() != 0u) {
-		co_printf("[RC   ] CAT1 power ON refused: battery critical\r\n");
-		s_pending_tlv        = 0u;
-		s_manual_tag01_pending = 0u;
-		s_pending_tlv_len    = 0u;
-		s_pending_pack_index = 0u;
-		return;
-	}
-
 	co_printf("[RC   ] CAT1 power ON\r\n");
 	LTE_EN_ON();
 	rc_cat1_init();
@@ -1327,6 +1372,7 @@ uint8_t rc_cat1_is_powered(void)
 uint8_t rc_cat1_has_work(void)
 {
     return (uint8_t)(s_manual_tag01_pending || s_cloud_save_pending || s_pending_tlv || s_tx_waiting ||
+        s_tag01_wait_cell || cat1_cellinfo_busy() ||
         cat1_modem_is_busy() || (LTE_EN_IS_ON() && (!s_udp_ready || s_cat1_booting)) ||
         remote_report_queue_count() || rc_key_input_has_pending_tag10());
 }

@@ -113,6 +113,13 @@
  */
 #define CAT1_AT_TOTAL_WAIT_MS         4000u
 
+/**
+ * AT+ECBCINFO 基站信息采集的事务总超时（毫秒）。
+ * 该命令 timeoutS 最大 8 s，须大于它并留余量；不复用 CAT1_AT_TOTAL_WAIT_MS，
+ * 否则 4 s 就判超时，采集必然失败且迟到应答会污染下一笔事务。
+ */
+#define CAT1_CELLINFO_AT_WAIT_MS      10000u
+
 /** OTA 下载无片进度超过此时间则强制 PAUSE，随后本地直接发 0x41 续传 */
 #define UDP_OTA_STALL_PAUSE_MS        10000u    //10s
 
