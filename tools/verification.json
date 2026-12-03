@@ -1,4 +1,4 @@
-{
+﻿{
   "basis": "VCR1.1-main-NEW-zzw latest software deltas merged into IR_Project V1.2 hardware/IR implementation",
   "changed_baseline_files": [
     "bleuart\\cat1\\cat1\\OTA\\flash_layout.h",
@@ -206,7 +206,7 @@
     "date": "2026-10-22",
     "milliseconds": 300000,
     "restore_milliseconds": 60000,
-    "document": "暂时改动文档.md",
+    "document": "docs/暂时改动文档.md",
     "source_sha256": "9e9ab28fd75a039fa34d1803a8244c054c13065565e3ecf16511021149a0f3f9",
     "validation": "12 APP regression groups passed; full build 0 errors, 2 pre-existing warnings; no on-board timing test"
   },
@@ -287,7 +287,7 @@
     "restore_work_to_standby_ms": 30000,
     "total_idle_to_sleep_ms": 1800000,
     "restore_total_idle_to_sleep_ms": 90000,
-    "document": "暂时改动文档.md",
+    "document": "docs/暂时改动文档.md",
     "validation": "12 APP regression groups passed; full build 0 errors, 2 pre-existing warnings",
     "hardware_timing_tested": false
   },

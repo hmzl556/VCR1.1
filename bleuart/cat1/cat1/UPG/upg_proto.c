@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file upg_proto.c
  * @brief 升级协议状态机（GY/T 407-2024 E.1.1 命令集，E.3 下载流程）
  *
@@ -54,7 +54,7 @@ void task_keyscan_set_ctrl_target(uint8_t target);
  * 联调期抓包开关：把收到的每一帧按十六进制打到串口。
  * 用途：用「通用遥控」APP 走真实下载流程时，截取真实的 irtv/irstb 文件内容，
  *       同时看清 APP 的完整交互（是否认证、0x22 配置、终止方向等）。
- * **量产必须改回 0**（与其它调试开关一起登记在 暂时改动文档.md）。
+ * **量产必须改回 0**（与其它调试开关一起登记在 docs/暂时改动文档.md）。
  * 注意：打开后每帧多花几毫秒串口时间，若 APP 等回执超时可能拖慢下载。
  */
 #include "log_level.h"
@@ -696,7 +696,7 @@ static void poll_write(void)
                   (unsigned)s->wr_crc, (unsigned)s->wr_crc1);
 #if BLEDL_DEBUG_LOG
         /* 联调期：blestb 提交成功后打印整份映射，便于与原始 753 字节逐条核对。
-         * 量产把 BLEDL_DEBUG_LOG 置 0 即可移除（见 暂时改动文档.md）。 */
+         * 量产把 BLEDL_DEBUG_LOG 置 0 即可移除（见 docs/暂时改动文档.md）。 */
         if (ok && s->wr_type == (uint8_t)UPG_ST_BLESTB) {
             ble_key_file_dump();
         }
