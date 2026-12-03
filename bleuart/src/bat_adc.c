@@ -15,21 +15,20 @@
 #define BAT_DIV_NUM           2470U
 #define BAT_DIV_DEN           470U
 
-/* 线性映射：3.45V=0%，4.2V=100%
+/* 线性映射：3.45V=0%，4.1V=100%
+ * 上限取 4100mV：充电截止 4.2V 只在满电静置后短暂出现，按 4.1V 归一可让
+ * 常用区间的显示百分比更接近实际剩余容量。
  * 下限取 3450mV 而不是 3300mV：MCU 由 XC6201（压差 0.16V）供 3.3V，
  * 输入低于约 3.46V 时 LDO 失稳压，3.3V 以下没有可用容量。 */
 #define BAT_MV_EMPTY          3450U
-#define BAT_MV_FULL           4200U
+#define BAT_MV_FULL           4100U
 #define BAT_MV_SPAN           (BAT_MV_FULL - BAT_MV_EMPTY)
 
-/* 低电告警 / 临界阈值（见 docs/控制目标-...记录.md 与低电量提示方案）
- * 3600mV ≈ 锂电剩 20%，与客户 2×AAA 在 2.4V 告警的意图等效；
- * 3450mV 为 LDO 压差下限，低于此停止给 CAT1 上电，避免 2A 峰值拉塌供电。 */
-#define BAT_MV_LOW            3600U
-#define BAT_MV_CRITICAL       3450U
-/* 由上面两个电压换算出的百分比阈值（3.45~4.20V 线性） */
+/* 低电告警阈值（见 docs/低电量提示-实现与待测记录.md）
+ * 3580mV ≈ 锂电剩 20%，与客户 2×AAA 在 2.4V 告警的意图等效。 */
+#define BAT_MV_LOW            3580U
+/* 由上面电压换算出的百分比阈值（3.45~4.10V 线性） */
 #define BAT_LEVEL_LOW_PCT     20U
-#define BAT_LEVEL_CRITICAL_PCT 0U
 
 #define BAT_SAMPLE_COUNT      8U          /* 连续采样次数，用于平均抑噪 */
 #define BAT_ADC_DONE_TIMEOUT  100000U     /* 单次转换完成等待上限 */
@@ -50,25 +49,21 @@ static uint16_t s_group_mv[BAT_GROUP_COUNT];
 static uint32_t s_power_ms, s_quiet_ms, s_group_ms, s_last_update_ms;
 static uint8_t s_lte_seen, s_quiet_valid, s_group_count, s_retry_pending;
 static uint8_t s_bat_valid;
-static uint8_t s_pb6_analog_ready;
 
 /**
- * @brief  将 PB6 配置为模拟输入（ADC CH5），仅初始化一次
+ * @brief  将 PB6 配置为模拟输入（ADC CH5）
+ * @note   每次采样都重配：按键扫描会周期性把 PB6 改回数字输入，
+ *         只配置一次会让后续采样读到浮空引脚（约 160mV 的假值）。
  */
 static void bat_adc_pb6_analog_init(void)
 {
 	GPIO_InitType gpio;
-
-	if (s_pb6_analog_ready != 0U) {
-		return;
-	}
 
 	RCC_EnableAPB2PeriphClk(RCC_APB2_PERIPH_GPIOB, ENABLE);
 	GPIO_InitStruct(&gpio);
 	gpio.Pin = GPIO_PIN_6;
 	gpio.GPIO_Mode = GPIO_MODE_ANALOG;
 	GPIO_InitPeripheral(GPIOB, &gpio);
-	s_pb6_analog_ready = 1U;
 }
 
 /**
@@ -124,7 +119,7 @@ static int bat_adc_read_once_raw(uint16_t *out_raw)
 	return 0;
 }
 
-/* Preserve the existing 3.3..4.2V linear range, with Q8 precision. */
+/* Preserve the existing 3.3..4.1V linear range, with Q8 precision. */
 static uint16_t bat_mv_to_q8(uint32_t mv)
 {
     if (mv <= BAT_MV_EMPTY) return 0U;
@@ -144,15 +139,12 @@ uint8_t bat_get_level_percent(void)
 }
 
 /* 低电判定：直接用缓存百分比，避免为了省电再触一次 ADC。
- * 3.45~4.20V 线性映射下 20% 对应 3600mV、0% 对应 3450mV。 */
+ * 3.45~4.10V 线性映射下 20% 对应 3580mV、0% 对应 3450mV。
+ * 首次采样完成前返回 0，避免开机把未知电量误报成低电。 */
 uint8_t bat_is_low(void)
 {
+    if (s_bat_valid == 0u) return 0u;
     return (bat_get_cached_level() <= BAT_LEVEL_LOW_PCT) ? 1u : 0u;
-}
-
-uint8_t bat_is_critical(void)
-{
-    return (bat_get_cached_level() <= BAT_LEVEL_CRITICAL_PCT) ? 1u : 0u;
 }
 
 /* Called on modem reset/power transitions, including deep-sleep wake.
@@ -231,6 +223,8 @@ void bat_adc_poll(void)
     uint32_t now = app_now_ms();
     uint16_t mv, a, b, c, middle;
     if (!LTE_EN_IS_ON()) {
+        /* 分压电路挂在模组供电域上，模组断电时读到的是假值（约 168mV），
+         * 必须丢弃，不能污染已发布的电量。 */
         bat_adc_restart_window();
         return;
     }
