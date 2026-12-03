@@ -154,25 +154,32 @@ bool etv_read_table(const etv_file_t *f, uint8_t index, etv_table_t *t)
     t->header2[0] = rd16(b + 28);
     t->header2[1] = rd16(b + 30);
 
-    if (t->col_num == 0u || t->col_num > 8u) {
+    if (t->col_num == 0u || t->col_num > ETV_MAX_COLS) {
         return false;
     }
-    /* 当前只处理单列：多列语义（ref_col_index 如何选列）需真实文件确认 */
-    if (t->col_num != 1u) {
-        co_printf("[ETV ] multi-column (%u) not supported yet\r\n", (unsigned)t->col_num);
-        return false;
-    }
+    /* 表 E.24 第 19/26/27/28/29 项：逐列读出 bit_num / ref_col_index / has_header / burst */
     {
-        uint8_t c[ETV_COL_LEN];
+        uint8_t ci;
 
-        if (!rd(f, (uint16_t)(off + ETV_TABLE_FIXED), c, ETV_COL_LEN)) {
-            return false;
+        for (ci = 0u; ci < t->col_num; ++ci) {
+            uint8_t c[ETV_COL_LEN];
+
+            if (!rd(f, (uint16_t)(off + ETV_TABLE_FIXED + (uint16_t)ci * ETV_COL_LEN),
+                    c, ETV_COL_LEN)) {
+                return false;
+            }
+            t->col_bit_num[ci]    = c[0];
+            t->col_ref[ci]        = c[1];
+            t->col_has_header[ci] = c[2];
+            t->col_burst[ci][0]   = rd16(c + 3);
+            t->col_burst[ci][1]   = rd16(c + 5);
         }
-        t->bit_num = c[0];
-        t->ref_col_index = c[1];
-        t->has_header = c[2];
-        t->burst[0] = rd16(c + 3);
-        t->burst[1] = rd16(c + 5);
+        /* 第 0 列同时填到旧的单值字段，保持既有调用方不变 */
+        t->bit_num       = t->col_bit_num[0];
+        t->ref_col_index = t->col_ref[0];
+        t->has_header    = t->col_has_header[0];
+        t->burst[0]      = t->col_burst[0][0];
+        t->burst[1]      = t->col_burst[0][1];
     }
     return true;
 }
@@ -300,9 +307,9 @@ static uint8_t bit_of(const uint8_t value[8], uint16_t bit)
     return (uint8_t)((byte >> (bit & 7u)) & 1u);
 }
 
-/** @brief PW 编码：按 b0..b3 输出 */
+/** @brief PW 编码：按 b0..b3 输出，从 key_value 的第 start 位起编码 bits 位 */
 static bool encode_pw(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
-                      wave_buf_t *b, uint16_t bits)
+                      wave_buf_t *b, uint16_t start, uint16_t bits)
 {
     bool two_bit = (t->b2[0] | t->b2[1] | t->b3[0] | t->b3[1]) != 0u;
     uint16_t i;
@@ -311,7 +318,8 @@ static bool encode_pw(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
         const uint16_t *pair;
 
         if (two_bit) {
-            uint8_t v = (uint8_t)(bit_of(k->value, i) | (bit_of(k->value, (uint16_t)(i + 1u)) << 1));
+            uint8_t v = (uint8_t)(bit_of(k->value, (uint16_t)(start + i))
+                                | (bit_of(k->value, (uint16_t)(start + i + 1u)) << 1));
 
             switch (v) {
             case 0u:  pair = t->b0; break;
@@ -321,7 +329,7 @@ static bool encode_pw(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
             }
             i = (uint16_t)(i + 2u);
         } else {
-            pair = bit_of(k->value, i) ? t->b1 : t->b0;
+            pair = bit_of(k->value, (uint16_t)(start + i)) ? t->b1 : t->b0;
             i = (uint16_t)(i + 1u);
         }
         wpush(b, 1u, (uint32_t)pair[0] * scale);
@@ -332,7 +340,7 @@ static bool encode_pw(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
 
 /** @brief BP 编码：1→1P1S，0→0S0P；toggle 位翻倍 */
 static bool encode_bp(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
-                      wave_buf_t *b, uint16_t bits)
+                      wave_buf_t *b, uint16_t start, uint16_t bits)
 {
     uint16_t i;
 
@@ -341,12 +349,13 @@ static bool encode_bp(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
     }
     for (i = 0u; i < bits; ++i) {
         uint32_t d = (uint32_t)t->unit * scale;
+        uint16_t idx = (uint16_t)(start + i);
 
-        /* has_toggle_bit：第 4 位（0 基）时长翻倍，等同 RC6 的 trailer */
-        if (t->has_toggle_bit != 0u && i == 4u) {
+        /* has_toggle_bit：第 5 个数据位（0 基第 4 位）时长翻倍，等同 RC6 的 trailer */
+        if (t->has_toggle_bit != 0u && idx == 4u) {
             d *= 2u;
         }
-        if (bit_of(k->value, i) != 0u) {
+        if (bit_of(k->value, idx) != 0u) {
             wpush(b, 1u, d);      /* 1P */
             wpush(b, 0u, d);      /* 1S */
         } else {
@@ -362,11 +371,16 @@ bool etv_encode(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
 {
     wave_buf_t b;
     uint16_t bits;
+    uint16_t emitted = 0u;   /* 已输出的数据位数，用于 header2_pos 定位 */
+    uint8_t  ci;
+    bool     h2_done = false;
 
     if (t == NULL || k == NULL || w == NULL || count == NULL || cap < 7u) {
         return false;
     }
-    if (scale == 0u || t->data_bit_num == 0u || t->data_bit_num > 64u) {
+    /* data_bit_num 允许为 0：重复码表就是纯 burst 表（表 E.24 第 17 项未禁止 0） */
+    if (scale == 0u || t->data_bit_num > 64u ||
+        t->col_num == 0u || t->col_num > ETV_MAX_COLS) {
         return false;
     }
     bits = t->data_bit_num;
@@ -376,36 +390,76 @@ bool etv_encode(const etv_table_t *t, const etv_key_t *k, uint8_t scale,
     b.level = 0xFFu;
     b.ok = true;
 
-    /* 引导码 */
-    if (t->has_header != 0u && (t->header[0] != 0u || t->header[1] != 0u)) {
-        wpush(&b, 1u, (uint32_t)t->header[0] * scale);
-        wpush(&b, 0u, (uint32_t)t->header[1] * scale);
+    /* 表 E.24 第 19/26/27/28/29 项：各列依次拼接。
+     * 列 c 的比特窗口由 col_ref[c] 决定——从第 col_ref[c] 列之前所有列 bit_num
+     * 之和处开始，取 col_bit_num[c] 位（附录 I.3 示例：第 2 列 ref=0 时与第 0 列同数据）。
+     * 每列前按 col_has_header 决定是否补引导码，列尾追加该列的 burst。 */
+    for (ci = 0u; ci < t->col_num; ++ci) {
+        uint8_t  ref = t->col_ref[ci];
+        uint8_t  j;
+        uint16_t start = 0u;
+        uint16_t nb;
+
+        if (ref >= t->col_num) {
+            ref = ci;
+        }
+        for (j = 0u; j < ref; ++j) {
+            start = (uint16_t)(start + t->col_bit_num[j]);
+        }
+        nb = t->col_bit_num[ci];
+        if (start >= bits) {
+            nb = 0u;
+        } else if ((uint32_t)start + nb > bits) {
+            nb = (uint16_t)(bits - start);
+        }
+
+        /* header2：在 header2_pos 描述的数据位位置插入第二组引导码（第 18 项） */
+        if (!h2_done && t->header2_pos == emitted &&
+            (t->header2[0] != 0u || t->header2[1] != 0u)) {
+            wpush(&b, 1u, (uint32_t)t->header2[0] * scale);
+            wpush(&b, 0u, (uint32_t)t->header2[1] * scale);
+            h2_done = true;
+        }
+        if (t->col_has_header[ci] != 0u && (t->header[0] != 0u || t->header[1] != 0u)) {
+            wpush(&b, 1u, (uint32_t)t->header[0] * scale);
+            wpush(&b, 0u, (uint32_t)t->header[1] * scale);
+        }
+        if (nb != 0u) {
+            if (t->enc == 1u) {
+                (void)encode_pw(t, k, scale, &b, start, nb);
+            } else if (t->enc == 2u) {
+                (void)encode_bp(t, k, scale, &b, start, nb);
+            } else {
+                return false;
+            }
+            emitted = (uint16_t)(emitted + nb);
+            if (!h2_done && t->header2_pos == emitted &&
+                (t->header2[0] != 0u || t->header2[1] != 0u)) {
+                wpush(&b, 1u, (uint32_t)t->header2[0] * scale);
+                wpush(&b, 0u, (uint32_t)t->header2[1] * scale);
+                h2_done = true;
+            }
+        }
+        /* 列的结束码（第 29 项）：burst[0]>0 输出高电平；burst[1] 只在后面还有列时才输出，
+         * 最后一段的低电平由发送器停止后的空闲形成（与学习通路一致）。 */
+        if (t->col_burst[ci][0] != 0u) {
+            wpush(&b, 1u, (uint32_t)t->col_burst[ci][0] * scale);
+            if (t->col_burst[ci][1] != 0u && (uint8_t)(ci + 1u) < t->col_num) {
+                wpush(&b, 0u, (uint32_t)t->col_burst[ci][1] * scale);
+            }
+        }
     }
 
-    if (t->enc == 1u) {
-        (void)encode_pw(t, k, scale, &b, bits);
-    } else if (t->enc == 2u) {
-        (void)encode_bp(t, k, scale, &b, bits);
-    } else {
+    if (!b.ok || b.n == 0u) {
         return false;
     }
-
-    /* 结束码：burst[0]/burst[1] 都为 0 时无效。
-     * 只输出 burst[0]（高电平），**不输出 burst[1]**：
-     *   - ir_raw_valid 要求 count 为奇数，即最后一段必须是 mark；
-     *     结尾的 space 由发送器停止后的空闲天然形成，与学习通路一致。
-     *   - 规范"burst[0]>0、burst[1]=0 为低电平"这种纯低电平结束码本来
-     *     也不需要额外发码（引脚本来就是低），直接忽略。 */
-    if (t->burst[0] != 0u) {
-        wpush(&b, 1u, (uint32_t)t->burst[0] * scale);
-    }
-
-    if (!b.ok || b.n < 7u) {
-        return false;
-    }
-    /* 必须停在 mark 上（count 奇数）；偶数说明结构异常，宁可不发 */
+    /* 必须停在 mark 上（count 奇数）；若最后一段是 space，丢弃它——
+     * 结尾的低电平由发送器停止后的空闲形成。 */
     if ((b.n & 1u) == 0u) {
-        co_printf("[ETV ] encode: count %u is even, refuse\r\n", (unsigned)b.n);
+        --b.n;
+    }
+    if (b.n == 0u || (b.n & 1u) == 0u) {
+        co_printf("[ETV ] encode: count %u bad, refuse\r\n", (unsigned)b.n);
         return false;
     }
     *count = b.n;

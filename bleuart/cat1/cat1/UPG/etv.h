@@ -28,6 +28,7 @@
 #define ETV_HDR_LEN        28u
 #define ETV_TABLE_FIXED    32u   /**< enc..col_num(8) + b0..b3(16) + header(4) + header2(4) */
 #define ETV_COL_LEN         7u   /**< bit_num(1) + ref_col_index(1) + has_header(1) + burst(4) */
+#define ETV_MAX_COLS        8u   /**< 表 E.24 第 19 项：col_num 取值 1~8 */
 #define ETV_KEY_LEN        11u   /**< key_id(2) + table_index(1) + key_value(8) */
 #define ETV_MAP_LEN         3u   /**< key_no(1) + key_id(2) */
 #define ETV_HEADER_FILE_LEN 9u   /**< 文件头 + 首个协议表（常见单表文件） */
@@ -56,16 +57,21 @@ typedef struct {
     uint16_t b3[2];
     uint16_t header[2];
     uint16_t header2[2];
-    uint16_t burst[2];
+    uint16_t burst[2];       /**< 第 0 列的结束码（兼容旧调用） */
     uint8_t  enc;            /**< 1=PW 脉宽编码，2=BP 双相编码 */
     uint8_t  has_start;
     uint8_t  has_toggle_bit;
     uint8_t  data_bit_num;
     uint8_t  header2_pos;
     uint8_t  col_num;
-    uint8_t  bit_num;
-    uint8_t  ref_col_index;
-    uint8_t  has_header;
+    uint8_t  bit_num;        /**< 第 0 列的 bit num（兼容旧调用） */
+    uint8_t  ref_col_index;  /**< 第 0 列的引用列（兼容旧调用） */
+    uint8_t  has_header;     /**< 第 0 列的引导码标识（兼容旧调用） */
+    /* 表 E.24 第 19/26/27/28/29 项：每列独立参数，按列序依次拼接编码 */
+    uint8_t  col_bit_num[ETV_MAX_COLS];
+    uint8_t  col_ref[ETV_MAX_COLS];
+    uint8_t  col_has_header[ETV_MAX_COLS];
+    uint16_t col_burst[ETV_MAX_COLS][2];
 } etv_table_t;
 
 /** @brief 一次按键查询的结果（栈上，约 12 字节） */

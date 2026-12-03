@@ -497,6 +497,17 @@ static void etv_case(void)
 
 /* ---------------- P3.2：PW / BP → 波形 ---------------- */
 
+/* 手工构造单列表：把兼容字段同步到列数组（生产侧由 etv_read_table 填充） */
+static void one_col(etv_table_t *t)
+{
+    t->col_num = 1u;
+    t->col_bit_num[0] = t->bit_num;
+    t->col_ref[0] = 0u;
+    t->col_has_header[0] = t->has_header;
+    t->col_burst[0][0] = t->burst[0];
+    t->col_burst[0][1] = t->burst[1];
+}
+
 static void encode_case(void)
 {
     etv_file_t f;
@@ -515,6 +526,7 @@ static void encode_case(void)
     t.b1[0] = 560u;  t.b1[1] = 1680u;
     t.header[0] = 9000u; t.header[1] = 4500u;
     t.burst[0] = 567u;   t.burst[1] = 40117u;
+    one_col(&t);
     memset(&k, 0, sizeof(k));
     k.value[0] = 0x01u; k.value[1] = 0xFDu;
     k.value[2] = 0x87u; k.value[3] = 0x78u;
@@ -549,6 +561,7 @@ static void encode_case(void)
     t.bit_num = 8u;
     t.header[0] = 2650u; t.header[1] = 880u;
     t.burst[0] = 65534u; t.burst[1] = 0u;   /* 规范：只有 burst[0] 时是低电平 */
+    one_col(&t);
     memset(&k, 0, sizeof(k));
     k.value[0] = 0x0Fu;                     /* 低字节低位 → 1111 0000 */
 
@@ -591,14 +604,14 @@ static void dl_case(void)
     n = build_etv_pw(blob, sizeof(blob));
     store_blob(UPG_ST_IRTV, blob, n);
 
-    /* 电视机键查 irtv、机顶盒键查 irstb */
-    assert(ir_dl_available(7u, true));
-    assert(ir_dl_available(7u, false) == false);
+    /* 电视机键查 irtv、机顶盒键查 irstb（K18 菜单 = 表 B.1 序号 7，文件里带该条） */
+    assert(ir_dl_available(18u, true));
+    assert(ir_dl_available(18u, false) == false);
     assert(ir_dl_seq(true) != 0u);
 
     /* 发码：走真实 etv_encode，波形交给 ir_rc6_send_wave */
     s_dl_sent = 0u;
-    assert(ir_dl_send(7u, true));
+    assert(ir_dl_send(18u, true));
     assert(s_dl_sent == 1u);
     assert(s_dl_wave.count == 67u);            /* 引导 2 + 32 位×2 + 结束 mark 1 */
     assert(s_dl_wave.kind == IR_RAW_KIND);
@@ -609,35 +622,35 @@ static void dl_case(void)
     assert(s_dl_duty == 33u);
 
     /* 文件里没有的键：不发 */
-    assert(ir_dl_send(5u, true) == false);
+    assert(ir_dl_send(1u, true) == false);
     assert(s_dl_sent == 1u);
 
     /* 发送器拒绝时如实返回失败 */
     s_dl_ok = false;
-    assert(ir_dl_send(7u, true) == false);
+    assert(ir_dl_send(18u, true) == false);
     s_dl_ok = true;
 
     /* ---- C6 长按重复码（表 E.24 第 11 项）----
      * build_etv_pw 里 key 7 的 value[0]=0x01 → 第 1 位为 1 → 波形 (560,1680)；
      * key 1002（重复码）value 全 0 → 波形 (560,560)。用第 3、4 段区分 A/B。 */
     assert(blob[26] == 0u);                    /* 默认 AAAA */
-    assert(ir_dl_send_repeat(7u, true, 1u));   /* AAAA：重发按键编码 */
+    assert(ir_dl_send_repeat(18u, true, 1u));   /* AAAA：重发按键编码 */
     assert(s_dl_wave.widths[2] == 560u && s_dl_wave.widths[3] == 1680u);
 
     blob[26] = 1u;                             /* repeat_mode = ABBB */
     store_blob(UPG_ST_IRTV, blob, n);
-    assert(ir_dl_send(7u, true));              /* 首帧 A */
+    assert(ir_dl_send(18u, true));              /* 首帧 A */
     assert(s_dl_wave.widths[3] == 1680u);
-    assert(ir_dl_send_repeat(7u, true, 1u));   /* 第 1 次重发 → B */
+    assert(ir_dl_send_repeat(18u, true, 1u));   /* 第 1 次重发 → B */
     assert(s_dl_wave.widths[2] == 560u && s_dl_wave.widths[3] == 560u);
-    assert(ir_dl_send_repeat(7u, true, 2u));   /* ABBB 下第 2 次仍是 B */
+    assert(ir_dl_send_repeat(18u, true, 2u));   /* ABBB 下第 2 次仍是 B */
     assert(s_dl_wave.widths[3] == 560u);
 
     blob[26] = 2u;                             /* repeat_mode = ABAB */
     store_blob(UPG_ST_IRTV, blob, n);
-    assert(ir_dl_send_repeat(7u, true, 1u));   /* 第 1 次 → B */
+    assert(ir_dl_send_repeat(18u, true, 1u));   /* 第 1 次 → B */
     assert(s_dl_wave.widths[3] == 560u);
-    assert(ir_dl_send_repeat(7u, true, 2u));   /* 第 2 次 → A */
+    assert(ir_dl_send_repeat(18u, true, 2u));   /* 第 2 次 → A */
     assert(s_dl_wave.widths[3] == 1680u);
 }
 
@@ -710,8 +723,22 @@ static void etv_real_case(void)
     assert(t.b0[0] == 280u && t.b0[1] == 280u);
     assert(t.b1[0] == 280u && t.b1[1] == 840u);
     assert(t.burst[0] == 289u && t.burst[1] == 20370u);
-    /* 协议表 1 是双列重复码表，当前不支持 → 明确拒绝而不是算错 */
-    assert(etv_read_table(&f, 1u, &t) == false);
+    /* 协议表 1 是双列重复码表：data_bit_num=0 的纯 burst 表（表 E.24 第 19/29 项）。
+     * 两列依次拼接 → 9ms 引导 + 2.25ms 间隔 + 560µs 结束，即 NEC 重复码，
+     * 再乘 scale 2：9010 / 2270 / 560。 */
+    assert(etv_read_table(&f, 1u, &t));
+    assert(t.col_num == 2u && t.data_bit_num == 0u);
+    assert(t.col_bit_num[0] == 0u && t.col_ref[0] == 0u && t.col_has_header[0] == 0u);
+    assert(t.col_burst[0][0] == 4505u && t.col_burst[0][1] == 1135u);
+    assert(t.col_bit_num[1] == 0u && t.col_ref[1] == 1u);
+    assert(t.col_burst[1][0] == 280u && t.col_burst[1][1] == 48100u);
+    {
+        static uint16_t rw[IR_RAW_MAX];
+        uint16_t rn = 0u;
+
+        assert(etv_encode(&t, &k, f.scale, rw, IR_RAW_MAX, &rn));
+        assert(rn == 3u && rw[0] == 9010u && rw[1] == 2270u && rw[2] == 560u);
+    }
 
     /* 映射表：表 B.1 序号 → key_id（与规范表 B.1 的红外键值逐一核对过） */
     assert(etv_map_lookup(&f, 1u, &id) && id == 26u);    /* 电源   */
@@ -734,7 +761,7 @@ static void etv_real_case(void)
 
     /* 端到端：物理键 KEY1（电视电源）→ 序号 1 → key_id 26 → 发码 */
     assert(ir_dl_available(1u, true));
-    assert(ir_dl_available(4u, true));               /* KEY4 确认 → 序号 5 → 23 */
+    assert(ir_dl_available(3u, true));               /* K3 确定 → 序号 5 → 23 */
     s_dl_sent = 0u;
     assert(ir_dl_send(1u, true));
     assert(s_dl_sent == 1u);
@@ -746,7 +773,7 @@ static void etv_real_case(void)
     assert(s_dl_wave.widths[66] == 578u);            /* burst[0] 289 × 2 */
 
     /* 映射表有、按键表没有的键（序号 18 频道+ → key_id 166）不发码 */
-    assert(ir_dl_available(11u, true) == false);
+    assert(ir_dl_available(17u, true) == false);
 }
 
 /** 真实样本：机顶盒 红外 irstb，APP「通用遥控」下发，598 字节 */
@@ -963,27 +990,27 @@ static void blestb_real_case(void)
     /* ---- P4.2：按物理键查（蓝牙发送层入口），含下载值优先的边界 ---- */
     assert(ble_key_file_lookup_phys(1u, &e));          /* KEY1 电视电源 -> 序号1 */
     assert(e.page == 0x07u && e.usage == 0x0066u);
-    assert(ble_key_file_lookup_phys(4u, &e));          /* KEY4 确定 -> 序号5 */
+    assert(ble_key_file_lookup_phys(3u, &e));          /* K3 确定 -> 序号5 */
     assert(e.page == 0x0Cu && e.usage == 0x0041u);
-    assert(ble_key_file_lookup_phys(12u, &e));         /* KEY12 音量+ -> 序号14 */
+    assert(ble_key_file_lookup_phys(10u, &e));         /* K10 音量+ -> 序号14 */
     assert(e.page == 0x0Cu && e.usage == 0x00E9u);
-    assert(ble_key_file_lookup_phys(14u, &e));         /* KEY14 音量- -> 序号15 */
+    assert(ble_key_file_lookup_phys(7u, &e));          /* K7 音量- -> 序号15 */
     assert(e.page == 0x0Cu && e.usage == 0x00EAu);
-    assert(ble_key_file_lookup_phys(2u, &e));          /* KEY2 直播业务 -> 序号2 */
+    assert(ble_key_file_lookup_phys(23u, &e));         /* K23 机顶盒业务 -> 序号2 */
     assert(e.page == 0x0Cu && e.usage == 0x00ECu);
-    assert(ble_key_file_lookup_phys(11u, &e));         /* KEY11 频道+ -> 序号18 */
+    assert(ble_key_file_lookup_phys(17u, &e));         /* K17 频道+ -> 序号18 */
     assert(e.page == 0x07u && e.usage == 0x004Bu);
-    assert(ble_key_file_lookup_phys(8u, &e));          /* KEY8 主页 -> 序号4 */
+    assert(ble_key_file_lookup_phys(13u, &e));         /* K13 主页 -> 序号4 */
     assert(e.page == 0x0Cu && e.usage == 0x0223u);
-    /* KEY17 回看 -> 序号20，该型号 fc2hid 里没有 -> 必须回退（这里查不到） */
-    assert(ir_dl_key_no(17u) == 20u);
-    assert(ble_key_file_lookup_phys(17u, &e) == false);
-    /* 新增键：KEY19 静音 -> 序号16；数字走表 B.1 序号21~30 */
-    assert(ir_dl_key_no(19u) == 16u);
-    assert(ble_key_file_lookup_phys(19u, &e));
+    /* K11 回看 -> 序号20，该型号 fc2hid 里没有 -> 必须回退（这里查不到） */
+    assert(ir_dl_key_no(11u) == 20u);
+    assert(ble_key_file_lookup_phys(11u, &e) == false);
+    /* 新增键：K14 静音 -> 序号16；数字走表 B.1 序号21~30 */
+    assert(ir_dl_key_no(14u) == 16u);
+    assert(ble_key_file_lookup_phys(14u, &e));
     assert(e.page == 0x0Cu && e.usage == 0x00E2u);
-    assert(ir_dl_key_no(20u) == 21u && ir_dl_key_no(29u) == 30u);
-    assert(ble_key_file_lookup_phys(20u, &e));
+    assert(ir_dl_key_no(15u) == 21u && ir_dl_key_no(29u) == 30u);
+    assert(ble_key_file_lookup_phys(15u, &e));
     assert(e.page == 0x07u && e.usage == 0x001Eu);
     assert(ble_key_file_lookup_phys(29u, &e));
     assert(e.page == 0x07u && e.usage == 0x0027u);
