@@ -5,7 +5,9 @@ static const uint8_t *SystemGetMacAddr(void){static uint8_t m[6];return m;}
 #include "remote_reports.c"
 int cat1_time_get_bcd6_offset(uint8_t out[6],int8_t tz){(void)tz;memset(out,0x11,6);return 0;}
 int cat1_time_sync_from_bcd6_fallback(const uint8_t b[6],int8_t tz){(void)b;(void)tz;return 0;}
-void heartbeat_set_period_s(uint16_t s){(void)s;}
+void heartbeat_set_period_s(uint32_t s){(void)s;}
+/* 基站定位采集：remote_reports.c 只调用 append；request/busy 由 mock_merge.h 提供 */
+int cat1_cellinfo_append(uint8_t *v,uint16_t *n,uint16_t max,uint8_t fid){(void)v;(void)n;(void)max;(void)fid;return 0;}
 void udp_ota_on_tag11_task(uint16_t v,uint16_t n){(void)v;(void)n;}
 const uint8_t *ble_rc_svc_get_read(void){static uint8_t b[RC_READ_LEN];return b;}
 int cat1_iccid_get_raw(uint8_t b[20],uint8_t *n){memset(b,0,20);*n=0;return 0;}

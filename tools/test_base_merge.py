@@ -58,6 +58,11 @@ static unsigned red,blue;
 #define taskENTER_CRITICAL() ((void)0)
 #define taskEXIT_CRITICAL() ((void)0)
 void udp_ota_on_tag11_task(uint16_t sw,uint16_t packets);
+/* 基站定位采集（cat1_cellinfo.c）：仅 heartbeat.c 直接调用这两个。
+ * cat1_cellinfo_append 由各测试自行打桩（长度/内容与断言相关）。 */
+static void cat1_cellinfo_request(void){}
+static uint8_t mock_cellinfo_busy;
+static uint8_t cat1_cellinfo_busy(void){return mock_cellinfo_busy;}
 #define EXTI_LINE13 8192u
 #define SET 1u
 #define RESET 0u

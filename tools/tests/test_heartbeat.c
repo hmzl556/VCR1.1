@@ -19,10 +19,15 @@ int main(void){uint32_t due;unsigned n;
  heartbeat_set_period_s(3);assert(s_pending==2);n=power_calls;heartbeat_poll();assert(power_calls==n);
  ready=1;queue_fail=1;heartbeat_on_udp_ready();assert(s_pending==1);
  heartbeat_poll();assert(s_pending==1);queue_fail=0;heartbeat_poll();assert(!heartbeat_pending());
- now_ms=s_next_due_ms;heartbeat_poll();assert(!heartbeat_pending()&&queues==4);
+ /* V1.3：on_udp_ready 不再直接入队（Tag0x0A 需先采集定位），故此处为 3 次 */
+ now_ms=s_next_due_ms;heartbeat_poll();assert(!heartbeat_pending()&&queues==3);
+ /* V1.3 新增门控：定位采集未完成时不得组帧，且必须继续推进 CAT1 poll */
+ s_pending=1;mock_cellinfo_busy=1;n=queues;now_ms=s_next_due_ms;heartbeat_poll();
+ assert(queues==n&&heartbeat_pending()&&heartbeat_needs_cat1_poll());
+ mock_cellinfo_busy=0;heartbeat_poll();assert(queues==n+1&&!heartbeat_pending());
  heartbeat_set_period_s(0);now_ms+=999999;heartbeat_poll();assert(!heartbeat_due()&&!heartbeat_pending());
  now_ms=0xFFFFFF00u;heartbeat_set_period_s(1);now_ms+=999;assert(!heartbeat_due());now_ms++;assert(heartbeat_due());
  powered=0;ready=0;heartbeat_set_period_s(1);now_ms=s_next_due_ms;heartbeat_poll();n=power_calls;
  for(unsigned j=0;j<10;j++){now_ms=s_next_due_ms;heartbeat_poll();assert(s_pending==2&&power_calls==n);}
  powered=0;heartbeat_poll();assert(!heartbeat_pending());
- puts("heartbeat: unchanged period, standby deferral, OTA/CAT1 exclusion, setup protection, queue-full retry, disable, clock wrap PASS");return 0;}
+ puts("heartbeat: unchanged period, standby deferral, OTA/CAT1 exclusion, setup protection, queue-full retry, cellinfo gate, disable, clock wrap PASS");return 0;}

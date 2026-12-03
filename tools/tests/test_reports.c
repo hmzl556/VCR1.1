@@ -8,17 +8,24 @@ uint8_t bat_get_level_percent(void){return 77;}
 int cat1_iccid_get_raw(uint8_t out[20],uint8_t *len){memcpy(out,"898604F41525D1986801",20);*len=20;return 0;}
 int cat1_time_get_bcd6_offset(uint8_t out[6],int8_t tz){(void)tz;memset(out,0x11,6);return 0;}
 int cat1_time_sync_from_bcd6_fallback(const uint8_t b[6],int8_t tz){(void)b;(void)tz;return 0;}
-void heartbeat_set_period_s(uint16_t p){period=p;++updates;}
+void heartbeat_set_period_s(uint32_t p){period=p;++updates;}
+/* V1.3 基站定位字段：按真实格式写 8 条 DataID 记录（id + 定宽值），共 33 字节，
+ * 宽度须与 remote_tag01_width / cat1_cellinfo 一致：3/2/4/8/3/2/2/1 */
+int cat1_cellinfo_append(uint8_t *value,uint16_t *len,uint16_t max_len,uint8_t first){
+ static const uint8_t w[8]={3,2,4,8,3,2,2,1};uint8_t i;uint16_t o=*len;
+ if((uint16_t)(o+33u)>max_len)return -1;
+ for(i=0;i<8u;i++){value[o++]=(uint8_t)(first+i);memset(value+o,0x11,w[i]);o=(uint16_t)(o+w[i]);}
+ *len=o;return 0;}
 void udp_ota_on_tag11_task(uint16_t sw,uint16_t n){(void)sw;(void)n;++ota_tasks;}
 int rc_udp_aes_init(void){return 0;}
 int rc_udp_aes_encrypt_data_field(const uint8_t *p,uint16_t n,uint8_t *o,uint16_t cap,uint16_t *len){assert(cap>=n);memcpy(o,p,n);*len=n;return 0;}
 int rc_udp_aes_decrypt_data_field(const uint8_t *p,uint16_t n,uint8_t *o,uint16_t cap,uint16_t *len){assert(cap>=n);memcpy(o,p,n);*len=n;return 0;}
-int main(void){uint8_t value[64],policy[6]={0},good[]={0,1,6,0,30},bad[]={6,0,1,0x7f},shortv[]={6,0};uint16_t n;
+int main(void){uint8_t value[96],policy[6]={0},good[]={0,1,6,0,0,0,30},bad[]={6,0,1,0x7f},shortv[]={6,0};uint16_t n;
  memset(read_data,'0',sizeof(read_data));
  read_data[RC_READ_OFF_DEVICE_STATUS]=0;
  memcpy(read_data+RC_READ_OFF_DEVICE_ACTIVE_TIME,"20260101100800",14);
  memcpy(read_data+RC_READ_OFF_DEVICE_INACTIVE_TIME,"20360101100800",14);
- assert(!remote_build_tag01_value(value,&n)&&n==50&&value[27]==7&&!memcmp(value+28,"898604F41525D1986801",20)&&value[48]==8&&value[49]==77);
+ assert(!remote_build_tag01_value(value,&n)&&n==83&&value[27]==7&&!memcmp(value+28,"898604F41525D1986801",20)&&value[48]==8&&value[49]==77);
  {
   const uint8_t expected[6]={0x26,1,1,0x10,8,0};
   uint8_t blob[128], saved[128], out[608], rc;uint16_t size, framed;uint32_t pack;unsigned i;
@@ -29,11 +36,11 @@ int main(void){uint8_t value[64],policy[6]={0},good[]={0,1,6,0,30},bad[]={6,0,1,
    date[1]=0x13;assert(!remote_date6_valid(date));date[1]=1;date[5]=0x60;assert(!remote_date6_valid(date));
    date[5]=0x1a;assert(!remote_date6_valid(date));}
   read_data[RC_READ_OFF_DEVICE_STATUS]=1;
-  assert(!remote_build_tag01_value(value,&n)&&n==50&&value[11]==4&&value[18]==5&&value[19]==0x36);
-  read_data[RC_READ_OFF_DEVICE_STATUS]=2;assert(!remote_build_tag01_value(value,&n)&&n==50&&value[11]==4&&value[18]==5);
+  assert(!remote_build_tag01_value(value,&n)&&n==83&&value[11]==4&&value[18]==5&&value[19]==0x36);
+  read_data[RC_READ_OFF_DEVICE_STATUS]=2;assert(!remote_build_tag01_value(value,&n)&&n==83&&value[11]==4&&value[18]==5);
   read_data[RC_READ_OFF_DEVICE_STATUS]=0;
   memcpy(read_data+RC_READ_OFF_DEVICE_ACTIVE_TIME,"00000000000000",14);
-  assert(!remote_build_tag01_value(value,&n)&&n==43&&value[11]==5);
+  assert(!remote_build_tag01_value(value,&n)&&n==76&&value[11]==5);
   memcpy(read_data+RC_READ_OFF_DEVICE_ACTIVE_TIME,"20260230100800",14);assert(remote_build_tag01_value(value,&n)<0);
   memcpy(read_data+RC_READ_OFF_DEVICE_ACTIVE_TIME,"20260101100837",14);
   /* Reproduce captured STB dates: YYYYMMDDhhmm instead of YYMMDDhhmmss.
@@ -85,7 +92,7 @@ int main(void){uint8_t value[64],policy[6]={0},good[]={0,1,6,0,30},bad[]={6,0,1,
    assert(!remote_validate_tlv(replay,replay_len,0));
   }
  }
- assert(!remote_build_tag0A_value(value,&n)&&n==30&&value[0]==0&&value[7]==1&&!memcmp(value+8,"898604F41525D1986801",20)&&value[28]==2&&value[29]==77);
+ assert(!remote_build_tag0A_value(value,&n)&&n==63&&value[0]==0&&value[7]==1&&!memcmp(value+8,"898604F41525D1986801",20)&&value[28]==2&&value[29]==77);
  assert(!remote_parse_tag11_payload(good,sizeof(good),policy)&&period==30&&updates==1&&!ota_tasks);
  assert(remote_parse_tag11_payload(bad,sizeof(bad),policy)<0&&period==30&&updates==1);
  assert(remote_parse_tag11_payload(shortv,sizeof(shortv),policy)<0&&updates==1);

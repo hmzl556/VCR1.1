@@ -79,6 +79,10 @@ static void rchs_mock_on_at(const char *cmd)
         rchs_mock_response("OK\r\n");
         return;
     }
+    if (strcmp(cmd, "ATE0") == 0) {          /* CSCON 之后关回显 */
+        rchs_mock_response("OK\r\n");
+        return;
+    }
     if (strncmp(cmd, "AT+RCHS=", 8) == 0) {
         uint8_t nonce[8];
         uint8_t resp[8];

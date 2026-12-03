@@ -29,7 +29,7 @@ main=r'''
 static void reset(void){
  unsigned i;
  lte=prepared=released=reads=fail_at=busy=ir=ota=0;now=0;g_audio_pcm_enabled=0;
- s_pb6_analog_ready=0;s_bat_level_display=100;s_bat_ema_q8=0;s_bat_valid=0;s_last_update_ms=0;
+ s_bat_level_display=100;s_bat_ema_q8=0;s_bat_valid=0;s_last_update_ms=0;
  bat_adc_restart_window();for(i=0;i<9;i++)sample[i]=700;
 }
 static void tick(unsigned ms){now+=ms;bat_adc_poll();}
@@ -38,7 +38,10 @@ int main(void){
  SetErrorMode(SEM_NOGPFAULTERRORBOX);
  unsigned i,old;uint8_t valid;uint16_t mv;
  reset();assert(bat_get_level_percent()==100&&bat_get_cached_level()==100);
- for(i=0;i<1000;i++)bat_adc_poll();assert(!reads);
+ /* 采样完成前不判定低电，避免开机误报。 */
+ reset();s_bat_level_display=0;assert(!bat_is_low());
+ /* 模组断电时读到的假值必须丢弃：不采样、不污染已发布电量。 */
+ reset();bat_adc_poll();tick(200);tick(100);tick(100);assert(!reads&&!s_bat_valid);
  lte=1;bat_adc_poll();tick(199);assert(!reads);
  tick(1);assert(reads==9&&!s_bat_valid&&bat_get_level_percent()==100);
  tick(19);assert(reads==9);tick(1);assert(reads==18&&!s_bat_valid);
@@ -70,13 +73,13 @@ int main(void){
  for(i=0;i<9;i++)sample[i]=701;tick(20);
  assert(s_bat_valid&&s_bat_ema_q8==bat_mv_to_q8((701U*2470U)/470U));
  /* Q8 EMA follows a small persistent change that integer EMA lost.
-  * 映射改为 3450~4200mV（XC6201 压差下限为 0%），50% 对应 3825mV。 */
- reset();bat_publish(3825,0);assert(bat_get_cached_level()==50);
- for(i=1;i<=160;i++)bat_publish(3773,i*60000U);
+  * 映射改为 3450~4100mV（XC6201 压差下限为 0%），50% 对应 3775mV。 */
+ reset();bat_publish(3775,0);assert(bat_get_cached_level()==50);
+ for(i=1;i<=160;i++)bat_publish(3730,i*60000U);
  assert(bat_get_cached_level()>=43&&bat_get_cached_level()<=44&&s_bat_ema_q8<44U*BAT_Q);
- reset();bat_publish(3825,0);for(i=1;i<=160;i++)bat_publish(3817,i*60000U);
+ reset();bat_publish(3775,0);for(i=1;i<=160;i++)bat_publish(3767,i*60000U);
  assert(s_bat_ema_q8<50U*BAT_Q&&bat_get_cached_level()==50); /* intentional 2% hysteresis */
- reset();bat_publish(3825,0);bat_publish(3773,30U*60000U);
+ reset();bat_publish(3775,0);bat_publish(3730,30U*60000U);
  assert(bat_get_cached_level()<50); /* elapsed-time catch-up, not read-count based */
  for(i=31;i<=200;i++)bat_publish(3300,i*60000U);assert(bat_get_cached_level()==0);
  for(i=201;i<=400;i++)bat_publish(4200,i*60000U);assert(bat_get_cached_level()==100);
@@ -95,7 +98,9 @@ with tempfile.TemporaryDirectory(prefix="vcr_battery_") as d:
  subprocess.run([str(exe)],check=True)
 # Keep sampling out of readers and before modem transmit work in the BLE loop.
 ble=(r/"bleuart/src/task_ble.c").read_text(encoding="utf-8")
-assert ble.index("task_voice_process_once();") < ble.index("bat_adc_poll();") < ble.index("rc_cat1_poll();")
+# rindex: rc_cat1_poll() 首次出现在 task_ble_lock_loop()（锁定态循环，位于
+# task_ble_entry 之前）；主循环里那一次才是本断言要比较的顺序。
+assert ble.index("task_voice_process_once();") < ble.index("bat_adc_poll();") < ble.rindex("rc_cat1_poll();")
 bridge=(r/"bleuart/cat1/cat1/rc_cat1_bridge.c").read_text(encoding="utf-8")
 assert "LTE_EN_OFF();\n    bat_adc_restart_window();" in bridge
 assert "void rc_cat1_init(void)\n{\n    bat_adc_restart_window();" in bridge

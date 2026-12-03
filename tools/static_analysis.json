@@ -1,6 +1,6 @@
 {
   "tool": "Cppcheck 2.10",
-  "translation_unit_count": 84,
+  "translation_unit_count": 85,
   "translation_units": [
     "bleuart/prj/system_br1601x.c",
     "bleuart/freertos/tasks.c",
@@ -34,6 +34,7 @@
     "bleuart/cat1/cat1/ble_rc_svc.c",
     "bleuart/cat1/cat1/cat1_skt_udp.c",
     "bleuart/cat1/cat1/cat1_time_sync.c",
+    "bleuart/cat1/cat1/cat1_cellinfo.c",
     "bleuart/cat1/cat1/heartbeat.c",
     "bleuart/cat1/cat1/rc_hs.c",
     "bleuart/cat1/cat1/cat1_usart1.c",
