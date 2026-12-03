@@ -3,6 +3,7 @@
 #include "ir_learn.h"
 #include "ir_key_map.h"
 #include "ir_key_policy.h"
+#include "log_level.h"     /* LOG_ON — 学习波形诊断分级 */
 #include "br1601x.h"
 #include "rcc.h"
 #include "gpio.h"
@@ -19,17 +20,18 @@ static volatile uint32_t s_high;
 static uint32_t s_start_ms;
 static uint8_t s_target;
 static ir_learn_cb_t s_cb;
-#define RX_ERR_OVERCAPTURE 1u
+/* 宽度越界（<80µs / >65535 / 段数到上限）才作废整帧 */
 #define RX_ERR_BOUNDS     2u
 static uint16_t s_retry_count, s_overcapture_count;
 static uint8_t s_retry_errors;
+static uint8_t s_fail_logged;
 /* Task context only: one diagnostic summary per capture attempt, not a
  * blocking UART print for every retry while receiving carrier edges. */
 static void report_retries(void)
 {
     if (s_retry_count) {
         co_printf("[IR] K%u RX retry=%u hw=%u flags=%u\r\n",
-                  (unsigned)ir_key_silk(s_target), (unsigned)s_retry_count,
+                  (unsigned)s_target, (unsigned)s_retry_count,
                   (unsigned)s_overcapture_count, (unsigned)s_retry_errors);
         s_retry_count=0;
     }
@@ -62,7 +64,7 @@ bool ir_learn_start(void)
     if(s_active || !ir_key_learnable(s_target) || udp_ota_session_busy() || ir_tx_pending() || cat1_modem_is_busy())return false;
     ir_learn_discard();s_capture=app_heap_alloc(sizeof(*s_capture));if(!s_capture)return false;
     configure();s_high=0;TIM_SetCnt(TIM3,0);TIM3->STS=0;
-    reset_frame(0);s_retry_count=0;s_overcapture_count=0;s_retry_errors=0;
+    reset_frame(0);s_retry_count=0;s_overcapture_count=0;s_retry_errors=0;s_fail_logged=0;
     s_start_ms=app_now_ms();s_active=true;
     NVIC_ClearPendingIRQ(TIM3_IRQn);TIM3->DINTEN=TIM_INT_UPDATE|TIM_INT_CC2;
     NVIC_EnableIRQ(TIM3_IRQn);TIM_Enable(TIM3,ENABLE);return true;
@@ -91,7 +93,14 @@ void TIM3_IRQHandler(void)
     if(!s_active || !c){TIM3->STS=0;return;}
     TIM3->STS=(uint16_t)~flags;
     if(flags&TIM_FLAG_UPDATE){s_high+=65536u;if(cap<32768u)base=s_high;}
-    if(flags&TIM_FLAG_CC2OF)s_error|=RX_ERR_OVERCAPTURE;
+    if(flags&TIM_FLAG_CC2OF){
+        /* 单个捕获溢出只说明某次载波边沿没读走，不影响 mark 宽度：
+         * mark 按首个到最后一个下降沿计，漏一次只让该间隔变成 2 个载波周期（~52µs），
+         * 仍远小于 100µs 的 mark 结束判据。实测海信 NEC 的 9ms 引导 mark 有 ~346 次
+         * 丢沿机会，原先任意一次丢沿就整帧作废，导致 50+ 次重试全失败。
+         * 因此这里只统计，不再置 s_error。 */
+        if(s_overcapture_count<65535u)++s_overcapture_count;
+    }
     if(s_error){TIM3->DINTEN=TIM_INT_UPDATE;return;}
     if(flags&TIM_FLAG_CC2){
         t=base+cap;if(!c->armed){c->quiet_at=t;return;}
@@ -104,6 +113,51 @@ void TIM3_IRQHandler(void)
         c->mark_end=c->last_fall+8u;capture_push(c->mark_end-c->mark_start);c->mark=0;TIM3->DINTEN&=~TIM_INT_CC1;
     }
 }
+/* 学习诊断：把录到的波形打出来，相当于一台临时红外波形记录仪。
+ * 用途：没有协议分析仪时判断被学习遥控器的协议（段数、引导码、载波）。
+ * 只在 LOG_VERBOSE>=1 时输出，量产关掉。 */
+static void report_waveform(const ir_raw_t *w)
+{
+    uint32_t sum = 0u;
+    unsigned i, head = (w->count < 12u) ? w->count : 12u;
+
+    for (i = 0u; i < w->count; ++i) sum += w->widths[i];
+    co_printf("[IR] learn K%u n=%u car=%luus(%lukHz) tot=%lums head=",
+              (unsigned)s_target, (unsigned)w->count,
+              (unsigned long)(w->period_ticks / 64u),
+              (unsigned long)(64000u / w->period_ticks),
+              (unsigned long)((sum + 500u) / 1000u));
+    for (i = 0u; i < head; ++i) co_printf("%u,", (unsigned)w->widths[i]);
+    co_printf("...\r\n");
+}
+
+/* 失败诊断：溢出时 ir_capture_complete() 不会执行，载波直方图只能在这里算。
+ * 输出载波峰值格（µs）、落在峰值 ±3 µs 的样本占比、错误码、已录段数与前 8 段宽度。
+ * 只在 LOG_VERBOSE>=1 且前 3 次失败时输出，避免几十次重试刷屏。 */
+static void report_failure(const ir_capture_t *c)
+{
+    unsigned i, peak = 0u, best = 0u, total = 0u, accepted = 0u;
+    unsigned head = (c->wave.count < 8u) ? c->wave.count : 8u;
+
+    for (i = 10u; i <= 64u; ++i) {
+        total += c->periods[i];
+        if (c->periods[i] > best) {
+            best = c->periods[i];
+            peak = i;
+        }
+    }
+    for (i = (peak > 3u) ? (peak - 3u) : 10u; i <= peak + 3u && i <= 64u; ++i) {
+        accepted += c->periods[i];
+    }
+    co_printf("[IR] learn K%u FAIL err=%u rx=%u n=%u bad=%lu pk=%uus(%ukHz) acc=%u/%u head=",
+              (unsigned)s_target, (unsigned)s_error, (unsigned)c->error,
+              (unsigned)c->wave.count, (unsigned long)c->bad_width,
+              (unsigned)peak, peak ? (unsigned long)((1000u + peak / 2u) / peak) : 0ul,
+              (unsigned)accepted, (unsigned)total);
+    for (i = 0u; i < head; ++i) co_printf("%u,", (unsigned)c->wave.widths[i]);
+    co_printf("...\r\n");
+}
+
 void ir_learn_process(void)
 {
     uint32_t now;bool complete,failed;int ok;ir_capture_t *c=s_capture;
@@ -117,10 +171,14 @@ void ir_learn_process(void)
     if(complete || failed)TIM3->DINTEN=TIM_INT_UPDATE;
     NVIC_EnableIRQ(TIM3_IRQn);if(!complete && !failed)return;
     ok=!failed && ir_capture_complete(c)==1;
-    if(ok){capture_off();report_retries();if(s_cb)s_cb(IR_LEARN_EVT_DONE,0,0);}
+    if(ok){
+        capture_off();report_retries();
+        if(LOG_ON(1))report_waveform(&c->wave);
+        if(s_cb)s_cb(IR_LEARN_EVT_DONE,0,0);
+    }
     else{
+        if(LOG_ON(1) && s_fail_logged<3u){++s_fail_logged;report_failure(c);}
         if(s_retry_count<65535u)++s_retry_count;
-        if((s_error&RX_ERR_OVERCAPTURE) && s_overcapture_count<65535u)++s_overcapture_count;
         s_retry_errors|=s_error;
         NVIC_DisableIRQ(TIM3_IRQn);reset_frame(now);s_capture->quiet_at=now;
         TIM3->STS=0;TIM3->DINTEN=TIM_INT_UPDATE|TIM_INT_CC2;NVIC_EnableIRQ(TIM3_IRQn);

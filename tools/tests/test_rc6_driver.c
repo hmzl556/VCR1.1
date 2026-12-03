@@ -48,8 +48,9 @@ int main(void)
      for(i=0;i<7;++i){TIM6->CNT=0;TIM6->STS=TIM_FLAG_UPDATE;TIM6_IRQHandler();}
      assert(ir_rc6_send_wave(&w,false,25u));assert(TIM3->CCDAT1==286);
      for(i=0;i<7;++i){TIM6->CNT=0;TIM6->STS=TIM_FLAG_UPDATE;TIM6_IRQHandler();}
-     w.kind=IR_NEC_KIND;assert(ir_rc6_send_wave(&w,true,0u));assert(s_length==3);
-     for(i=0;i<3;++i){TIM6->CNT=0;TIM6->STS=TIM_FLAG_UPDATE;TIM6_IRQHandler();}
+     /* 学习键长按：重发整帧（与首帧一致），不再改发 9ms+2.25ms 重复码 */
+     w.kind=IR_NEC_KIND;assert(ir_rc6_send_wave(&w,true,0u));assert(s_length==(uint16_t)w.count);
+     for(i=0;i<7;++i){TIM6->CNT=0;TIM6->STS=TIM_FLAG_UPDATE;TIM6_IRQHandler();}
      assert(!ir_rc6_is_busy());}
     puts("RC6 driver: 512 nonblocking frames, PWM/segments/duty 1-2 1-3 1-4, NEC/capture exclusion, mux restore, late IRQ/timeout/wrap PASS");return 0;
 }

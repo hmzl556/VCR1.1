@@ -42,7 +42,11 @@ static void make_rc6(ir_raw_t *w,uint32_t f)
 int main(void)
 {
     ir_raw_t w;unsigned c,t;uint32_t f;
-    ir_learn_init(callback);ir_learn_set_target(15);assert(!ir_learn_start());ir_learn_set_target(4);assert(!ir_learn_start());ir_learn_set_target(1);
+    ir_learn_init(callback);
+    ir_learn_set_target(16);assert(!ir_learn_start());   /* K16 语音：不学 */
+    ir_learn_set_target(15);assert(!ir_learn_start());   /* K15 数字1：不学 */
+    ir_learn_set_target(12);assert(!ir_learn_start());   /* K12 电视机业务：不学 */
+    ir_learn_set_target(1);
     tx_pending=true;assert(!ir_learn_start());tx_pending=false;
     for(c=0;c<256;++c)for(t=0;t<2;++t){f=(0x80102600u|c)^(t?0x8000u:0);make_rc6(&w,f);begin();feed(&w,28);
         assert(result.kind==IR_GEHUA_KIND&&result.frame==(f&~0x8000u));}
@@ -53,14 +57,17 @@ int main(void)
     }
     begin();feed(&w,18);assert(result.kind==IR_NEC_KIND&&result.period_ticks==18u*64u);
     w.widths[3]=3000;begin();feed(&w,26);assert(result.kind==IR_RAW_KIND);
-    begin();TIM3->STS=TIM_FLAG_CC2OF;TIM3_IRQHandler();ir_learn_process();assert(s_active&&!reports&&!s_capture->wave.count);assert(s_retry_count==1&&s_overcapture_count==1&&s_retry_errors==RX_ERR_OVERCAPTURE);
+    /* 捕获溢出不再作废整帧：只累计 hw 计数，采集继续进行 */
+    begin();TIM3->STS=TIM_FLAG_CC2OF;TIM3_IRQHandler();ir_learn_process();
+    assert(s_active&&!reports&&!s_capture->wave.count);
+    assert(s_retry_count==0&&s_overcapture_count==1&&s_retry_errors==0);
     poll_at(clock_us+21000);feed(&w,26);assert(result.kind==IR_RAW_KIND);
     begin();capture_push(79u);ir_learn_process();
     assert(s_retry_count==1&&s_overcapture_count==0&&s_retry_errors==RX_ERR_BOUNDS);
     for(c=0;c<20;c++){TIM3->STS=TIM_FLAG_CC2OF;TIM3_IRQHandler();ir_learn_process();}
-    assert(s_retry_count==21&&s_overcapture_count==20&&s_retry_errors==(RX_ERR_OVERCAPTURE|RX_ERR_BOUNDS));
+    assert(s_retry_count==1&&s_overcapture_count==20&&s_retry_errors==RX_ERR_BOUNDS);
     ir_learn_stop();assert(!s_retry_count);
     begin();assert(!s_retry_count&&!s_overcapture_count&&!s_retry_errors);now_ms=15000;ir_learn_process();assert(event==IR_LEARN_EVT_TIMEOUT&&!s_capture);
     begin();ota_busy=1;ir_learn_process();assert(event==IR_LEARN_EVT_CANCELED&&!s_capture);ota_busy=0;
-    ir_learn_stop();puts("capture IRQ: 512 RC6, 256 NEC, 56kHz, raw, wrap, overrun/retry, timeout, OTA, policy PASS");return 0;
+    ir_learn_stop();puts("capture IRQ: 512 RC6, 256 NEC, 56kHz, raw, wrap, overcapture tolerated, bounds retry, timeout, OTA, policy PASS");return 0;
 }

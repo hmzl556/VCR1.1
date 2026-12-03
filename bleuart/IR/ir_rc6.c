@@ -16,6 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 学习键长按重发：0 = 原样重发整帧（实测海信 NEC 不认 9ms+2.25ms 重复码，当前取 0）
+ *                     1 = 改用标准 NEC 重复码 */
+#define IR_LEARN_NEC_REPEAT_CODE 0
+
 #define CARRIER_PERIOD 1778u /* 64MHz / 1778 = 35995.5Hz */
 #define CARRIER_HIGH    593u
 #define MAX_ISR_LATE_US 100u
@@ -163,7 +167,11 @@ bool ir_rc6_send_wave(const ir_raw_t *wave,bool repeat,uint8_t duty_percent)
     uint32_t duration=0;unsigned i;
     if(ir_rc6_is_busy() || ir_learn_is_active() || irc_is_busy() || !wave || !ir_raw_valid(wave))return false;
     s_wave=app_heap_alloc(sizeof(*s_wave));if(!s_wave)return false;*s_wave=*wave;
+#if IR_LEARN_NEC_REPEAT_CODE
     if(repeat && wave->kind==IR_NEC_KIND){s_wave->count=3;s_wave->widths[0]=9000;s_wave->widths[1]=2250;s_wave->widths[2]=562;}
+#else
+    (void)repeat;   /* 整帧重发：重复帧与首帧完全一致 */
+#endif
     s_length=s_wave->count;s_carrier_period=s_wave->period_ticks;s_carrier_high=duty_high(s_carrier_period,duty_percent);
     for(i=0;i<s_length;++i)duration+=s_wave->widths[i];
     s_timeout_ms=(duration+999u)/1000u+30u;

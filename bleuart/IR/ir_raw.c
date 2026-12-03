@@ -19,7 +19,9 @@ static int push(ir_capture_t *c,uint32_t duration)
 int ir_raw_valid(const ir_raw_t *w)
 {
     unsigned i;uint32_t total=0;
-    if(w->count<7u || w->count>IR_RAW_MAX || !(w->count&1u) ||
+    /* count 下限 3：下载层的重复码只有 3 段（引导 mark/space + 结束 mark），
+     * 学习通路仍由 ir_capture_complete 的载波与帧结构校验兜底。 */
+    if(w->count<3u || w->count>IR_RAW_MAX || !(w->count&1u) ||
        w->period_ticks<1067u || w->period_ticks>3200u || w->kind>IR_NEC_KIND)return 0;
     for(i=0;i<w->count;++i){if(w->widths[i]<80u)return 0;total+=w->widths[i];}
     if(total>250000u || w->widths[0]<500u)return 0;
