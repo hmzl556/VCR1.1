@@ -23,6 +23,9 @@ void initialGpio(void)
 	gpioSet.GPIO_Mode = GPIO_MODE_OUTPUT_PP;
 	gpioSet.GPIO_Pull = GPIO_NO_PULL;
 	GPIO_InitPeripheral(GPIOB, &gpioSet);
+	/* PB2 = LTE_EN：模组供电使能。
+	 * 电池分压电路挂在模组供电域上，模组断电时 ADC 只能读到 168mV 一类的
+	 * 假值，所以开机必须先给模组上电，才能采到真实电量。 */
 	GPIO_SetBits(GPIOB, GPIO_PIN_2);
 	GPIO_ResetBits(GPIOB, GPIO_PIN_3);
 	GPIO_ResetBits(GPIOB, GPIO_PIN_7);
