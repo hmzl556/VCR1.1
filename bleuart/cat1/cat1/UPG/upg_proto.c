@@ -71,6 +71,16 @@ static uint8_t s_err_code;
 #define UPG_DEBUG_DUMP  LOG_ON(3)
 #endif
 
+/**
+ * 1=每收一帧打一行 `[UPG ] rx op=0x.. len=..`（约 28 字符）。
+ * 一包一行，完整键值下载约 146 行、累计约 0.5 秒串口时间（115200 逐字符忙等）。
+ * 0=关闭；联调核对 APP 交互顺序时临时改 1。
+ * 与 UPG_DEBUG_DUMP 独立：后者打整帧 hex，开销大得多。
+ */
+#ifndef UPG_PKT_LOG
+#define UPG_PKT_LOG  0u
+#endif
+
 #if UPG_DEBUG_DUMP
 /** @brief 十六进制打印；每行 32 字节，行首是帧内偏移 */
 static void upg_dump(const uint8_t *p, uint16_t n)
@@ -557,7 +567,9 @@ void upg_proto_on_frame(const uint8_t *data, uint16_t len)
     }
 
     op = data[1];
-    co_printf("[UPG ] rx op=0x%02X len=%u\r\n", (unsigned)op, (unsigned)len);
+    if (UPG_PKT_LOG != 0u) {
+        co_printf("[UPG ] rx op=0x%02X len=%u\r\n", (unsigned)op, (unsigned)len);
+    }
 #if UPG_DEBUG_DUMP
     upg_dump(data, len);
 #endif
