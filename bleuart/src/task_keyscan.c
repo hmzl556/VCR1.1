@@ -166,7 +166,7 @@ static bool s_menu_blue_active;
 static uint8_t s_menu_blue_phase;
 static uint32_t s_menu_blue_ts;
 static bool key_active_is_consumer = false;
-static bool key15_voice_started = false;
+static bool voice_pressed = false;
 
 /** Current physical press was accepted by the IR queue. */
 static bool s_ir_key_routed;
@@ -183,6 +183,14 @@ static bool s_hid_key_sent;
 #define CONTROL_MODE_STB 0u
 #define CONTROL_MODE_TV  1u
 static uint8_t s_control_mode = CONTROL_MODE_STB;
+
+/*
+ * 用户是否主动切换过控制模式（直播业务键 / 电视机业务键 / task_keyscan_set_control_mode）。
+ * keys_are_tv_only() 只在用户没表达过意图时生效：APP 里选"电视机"下载后
+ * 默认控电视，但用户一旦按了切换键，就必须尊重他的选择，否则机顶盒侧永久失效。
+ * 易失状态，与 s_control_mode 同步复位。
+ */
+static uint8_t s_mode_user_set;
 
 /*
  * APP「控制模式」下发的控制目标（GY/T 407-2024 表 E.14，操作码 0x22 指令码 0x01）：
@@ -366,9 +374,14 @@ static void low_bat_blink_poll(uint32_t now_ms)
  *         按键必须走电视机红外；若仍按机顶盒模式发蓝牙，发出去的是编译期默认码，
  *         既控不了电视也控不了机顶盒。P3 的 dl_is_tv() 曾处理该场景，
  *         P5 改为显式双控路由时遗漏，此处补回。
+ *         但用户按过切换键（s_mode_user_set）后不再适用：他明确要控机顶盒，
+ *         机顶盒侧走编译期默认键值仍然可用，不能因为没下载 irstb 就永久静默。
  */
 static bool keys_are_tv_only(void)
 {
+    if (s_mode_user_set != 0u) {
+        return false;
+    }
     return !ble_key_file_available()
         && ir_dl_file_available(true)
         && !ir_dl_file_available(false);
@@ -386,6 +399,7 @@ void task_keyscan_set_control_mode(uint8_t mode)
         return;
     }
     s_control_mode = (mode == CONTROL_MODE_TV) ? CONTROL_MODE_TV : CONTROL_MODE_STB;
+    s_mode_user_set = 1u;
     co_printf("[CTRL] mode -> %s\r\n", (s_control_mode == CONTROL_MODE_TV) ? "TV" : "STB");
 }
 
@@ -451,13 +465,13 @@ void task_keyscan_ir_learn_result(ir_learn_evt_t evt, uint8_t user, uint8_t cmd)
     co_printf("[IR] K%u %s\r\n", (unsigned)ir_learn_get_target(), ok ? "saved" : "failed");
 }
 
-/* KEY_15 语音与 RC-KEY notify 分开发送，避免同周期多次 FSM_Write */
+/* 语音键 K16 与 RC-KEY notify 分开发送，避免同周期多次 FSM_Write */
 static struct {
 	uint8_t pending;
 	uint8_t action;
 	uint16_t usage;
 	uint16_t key_id;
-} s_key15_rc_defer;
+} s_voice_rc_defer;
 
 /*
  * CAT1 AT 忙时延后 HID：ECSORF 收包窗口内发 BLE notify 会拖垮 UART RX 消费。
@@ -534,12 +548,12 @@ static void task_keyscan_hid_send_release(uint8_t is_consumer)
     else hid_kbd_send_release_current();
 }
 
-static void key15_rc_notify_defer(uint8_t action)
+static void voice_rc_notify_defer(uint8_t action)
 {
-	s_key15_rc_defer.pending = 1u;
-	s_key15_rc_defer.action = action;
-	s_key15_rc_defer.usage = key_active_usage;
-	s_key15_rc_defer.key_id = key_active;
+	s_voice_rc_defer.pending = 1u;
+	s_voice_rc_defer.action = action;
+	s_voice_rc_defer.usage = key_active_usage;
+	s_voice_rc_defer.key_id = key_active;
 }
 
 
@@ -668,6 +682,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
                         (void)upg_store_erase_all();
                         /* 控制目标回到默认（电视机和机顶盒） */
                         (void)upg_ctrl_target_save(CTRL_CFG_DEFAULT);
+                        s_mode_user_set = 0u;
                         task_keyscan_set_ctrl_target(CTRL_CFG_DEFAULT);
                         ir_user_reset();
                         ble_gap_clear_bonding_info();
@@ -694,7 +709,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
                     co_printf("Factory reset: complete ignored, OTA session busy.\r\n");
                     break;
                 }
-                // 工厂复位后进入休眠，用户按 KEY14+KEY3 可重新配对
+                // 工厂复位后进入休眠，用户按 音量- K7 + 机顶盒业务 K23 可重新配对
                 pm_state_transition(PM_STATE_SLEEP);
                 co_printf("Factory reset: complete, entering SLEEP.\r\n");
             }
@@ -818,8 +833,8 @@ void task_keyscan_reset_on_ble_disconnect(void)
 	key_press_start_ms = 0;
 	key_long_triggered = false;
 	key_active_is_consumer = false;
-	key15_voice_started = false;
-	s_key15_rc_defer.pending = 0u;
+	voice_pressed = false;
+	s_voice_rc_defer.pending = 0u;
     hid_defer_clear();
 	key_receive = 0;
 	//CLRLED2;							// 清除 LED2（蓝） 状态为 OFF
@@ -870,15 +885,15 @@ void task_keyscan_flush_deferred_hid(void)
 
 void task_keyscan_flush_deferred_voice_rc(void)
 {
-	if (s_key15_rc_defer.pending == 0u) {
+	if (s_voice_rc_defer.pending == 0u) {
 		return;
 	}
 
 	/* 先让语音 chr2 indicate / chr0 notify 入队完成，再发 RC-KEY notify */
 	cs_schedule();
-	rc_key_input_event(0x03u, s_key15_rc_defer.action,
-	                   s_key15_rc_defer.usage, s_key15_rc_defer.key_id, 0u);
-	s_key15_rc_defer.pending = 0u;
+	rc_key_input_event(0x03u, s_voice_rc_defer.action,
+	                   s_voice_rc_defer.usage, s_voice_rc_defer.key_id, 0u);
+	s_voice_rc_defer.pending = 0u;
 }
 
 /**
@@ -974,10 +989,10 @@ static void task_keyscan_process_core(void)
             if (key_state == KEY_STATE_PRESSED) {
                 hid_defer_cancel_presses();
                 task_keyscan_hid_send_release(key_active_is_consumer ? 1u : 0u);
-                if (key15_voice_started) {
-                    key15_voice_started = false;
+                if (voice_pressed) {
+                    voice_pressed = false;
                     (void)voice_ctrl_post_stop();
-                    key15_rc_notify_defer(0x00u);
+                    voice_rc_notify_defer(0x00u);
                 } else if (key_active != TASK_KEYSCAN_VOICE) task_keyscan_rc_notify(0x00u);
             }
             key_state = KEY_STATE_IDLE;
@@ -1072,7 +1087,8 @@ static void task_keyscan_process_core(void)
                      *   语音      : BLE-only，不发红外
                      *   其余普通键: 跟随模式；电视模式只发红外且不发 HID（电视机无蓝牙）
                      *   tv_only   : 本次只下载了电视机键值（无 blestb/irstb）时，
-                     *               即使仍在机顶盒模式也改走电视机红外，见 keys_are_tv_only()
+                     *               即使仍在机顶盒模式也改走电视机红外，见 keys_are_tv_only()；
+                     *               用户按过切换键后该规则失效（s_mode_user_set）
                      *   target    : APP 下发的控制目标，锁定/静默规则见 s_ctrl_target 注释 */
                     if (key_active == TASK_KEYSCAN_LIVE) {
                         if (stb_muted) {
@@ -1081,6 +1097,7 @@ static void task_keyscan_process_core(void)
                             /* 只切机顶盒并发送，不再给电视补发指令（用户确认取消） */
                             if (!biz_muted) {
                                 s_control_mode = CONTROL_MODE_STB;
+                                s_mode_user_set = 1u;
                                 co_printf("[CTRL] live -> mode STB\r\n");
                             }
                             if (ble_gap_get_peer() != NULL) {
@@ -1093,6 +1110,7 @@ static void task_keyscan_process_core(void)
                     } else if (key_active == TASK_KEYSCAN_TV_BUSINESS) {
                         if (!biz_muted) {
                             s_control_mode = CONTROL_MODE_TV;
+                            s_mode_user_set = 1u;
                             co_printf("[CTRL] tv business -> mode TV\r\n");
                             s_ir_key_routed = ir_send_key_tv((uint8_t)key_active);
                         }
@@ -1200,10 +1218,10 @@ static void task_keyscan_process_core(void)
 			if (key_id != 0 && key_id != key_active) {
                 ir_tx_release(); s_ir_key_routed = false;
                 task_keyscan_hid_send_release(key_active_is_consumer ? 1u : 0u);
-                if (key15_voice_started) {
-                    key15_voice_started = false;
+                if (voice_pressed) {
+                    voice_pressed = false;
                     (void)voice_ctrl_post_stop();
-                    key15_rc_notify_defer(0x00u);
+                    voice_rc_notify_defer(0x00u);
                 } else if (key_active != TASK_KEYSCAN_VOICE) task_keyscan_rc_notify(0x00u);
 				key_candidate = key_id;
 				key_state_ts_ms = now_ms;
@@ -1234,13 +1252,13 @@ static void task_keyscan_process_core(void)
 				if (key_active == TASK_KEYSCAN_VOICE) {
 					/* 语音控制对象是当前活跃设备；电视机无蓝牙链路，电视模式下
 					 * 语音无处可发，与频道±一致按"不发"处理，也不启动采集。 */
-					if (udp_ota_session_busy() == 0u && !key15_voice_started && !s_ir_key_routed &&
+					if (udp_ota_session_busy() == 0u && !voice_pressed && !s_ir_key_routed &&
                         ctrl_effective_mode() == CONTROL_MODE_STB &&
                         ble_gap_get_peer() != NULL) {
-						key15_voice_started = true;
+						voice_pressed = true;
 						(void)voice_ctrl_post_start();
-						key15_rc_notify_defer(0x01u);
-						co_printf("[VOICE] KEY15 start requested\r\n");
+						voice_rc_notify_defer(0x01u);
+						co_printf("[VOICE] K16 start requested\r\n");
 					}
 				}
 			}
@@ -1270,11 +1288,11 @@ static void task_keyscan_process_core(void)
 				}
 
 				if (key_active == TASK_KEYSCAN_VOICE) {
-					if (key15_voice_started) {
-						key15_voice_started = false;
+					if (voice_pressed) {
+						voice_pressed = false;
 						(void)voice_ctrl_post_stop();
-						key15_rc_notify_defer(0x00u);
-						co_printf("[VOICE] KEY15 stop requested\r\n\r\n");
+						voice_rc_notify_defer(0x00u);
+						co_printf("[VOICE] K16 stop requested\r\n\r\n");
 					} else if (ble_gap_get_peer() == NULL) {
 						/* BLE 断开：语音键短按释放也上报（键值14） */
 						rc_key_input_report_tag10(TASK_KEYSCAN_VOICE, 0x00u);

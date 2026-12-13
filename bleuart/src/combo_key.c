@@ -70,10 +70,10 @@ typedef struct {
  *===========================================================================*/
 
 /* 组合键注册表（编译时确定，不动态分配） */
-#define COMBO_IDX_PAIR_STB   0   /* KEY14 + KEY3 */
-#define COMBO_IDX_UNPAIR_STB 1   /* KEY9 + KEY3 */
-#define COMBO_IDX_USER_STB   2   /* KEY12 + KEY8  音量+ & 主页 → 切机顶盒用户码 */
-#define COMBO_IDX_USER_TV    3   /* KEY12 + KEY10 音量+ & 菜单 → 切电视机用户码 */
+#define COMBO_IDX_PAIR_STB   0   /* 音量- K7  + 机顶盒业务 K23 */
+#define COMBO_IDX_UNPAIR_STB 1   /* 返回 K19  + 机顶盒业务 K23 */
+#define COMBO_IDX_USER_STB   2   /* 音量+ K10 + 主页 K13 → 切机顶盒用户码 */
+#define COMBO_IDX_USER_TV    3   /* 音量+ K10 + 菜单 K18 → 切电视机用户码 */
 #define COMBO_COUNT         4
 
 /* Automatic KEYSCAN uses 32ms scan interval plus 10ms debounce.

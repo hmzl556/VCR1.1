@@ -197,7 +197,7 @@ static void pm_enter_sleep(void)
 /**
  * @brief  进入静默态的操作
  * @note   上电/唤醒后无绑定时进入。CPU 运行但不发任何 BLE 广播，
- *         等待用户按 KEY14+KEY3 组合键触发配对或超时进入休眠。
+ *         等待用户按 音量- K7 + 机顶盒业务 K23 组合键触发配对或超时进入休眠。
  *         计时器从进入此刻开始，与后续配对态的计时器独立。
  */
 static void pm_enter_silent(void)
@@ -251,7 +251,7 @@ void pm_state_init(void)
         g_pm_state = PM_STATE_RECONNECTING;
         PM_LOG("PM init: bonded, start=RECONNECTING");
     } else {
-        /* 无绑定: 上电后进静默态, 等 KEY14+KEY3 组合键触发配对 */
+        /* 无绑定: 上电后进静默态, 等 音量- K7 + 机顶盒业务 K23 组合键触发配对 */
         g_pm_state = PM_STATE_SILENT;
         g_pm_silent_start_ms = app_now_ms();
         PM_LOG("PM init: no bond, start=SILENT");

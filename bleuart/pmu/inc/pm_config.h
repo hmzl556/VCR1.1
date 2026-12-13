@@ -52,7 +52,7 @@ typedef char pm_timing_order_check[
 
 /**
  * @brief  配对态 → 休眠态：广播无连接超时（30 秒）
- * @note   从 KEY14+KEY3 组合键触发配对广播时开始计时，
+ * @note   从 音量- K7 + 机顶盒业务 K23 组合键触发配对广播时开始计时，
  *         与静默态超时独立，确保配对窗口完整。
  */
 #define PM_PAIRING_TIMEOUT_MS         30000U   /* 30 秒 */

@@ -751,15 +751,9 @@ void hid_kbd_send_release_current(void)
 bool hid_kbd_map_key_to_usage(uint16_t key_id, uint16_t *usage_id, bool *is_consumer)
 {
     // 按键映射表：将本地按键编号 (key_id) 映射为标准 HID 键盘 usage ID。
-    // 本示例采用标准 QWERTY 布局，44 键矩阵分配如下：
-    // KEY1-KEY10:  数字键 1-9, 0
-    // KEY11-KEY20: 字母键 Q W E R T Y U I O P
-    // KEY21-KEY30: 字母键 A S D F G H J K L BackSpace
-    // KEY31-KEY40: 字母键 Z X C V B N M , . /
-    // KEY41:       Enter
-    // KEY42:       Space
-    // KEY43:       Tab
-    // KEY44:       Escape
+    // key_id == 原理图丝印号 == 逻辑键号（K1..K29），见 key_ids.h。
+    // 下面 case 1..29 是按实际遥控器键位写的；case 30..44 是原 SDK 模板
+    // QWERTY 布局的残留，IR_KEY_COUNT 为 29，这些键号不会被送来。
     
     if (!usage_id || !is_consumer) {
         return false;

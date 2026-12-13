@@ -453,4 +453,37 @@ int main(void){unsigned i;
   assert(pm_value==PM_STATE_SLEEP&&led1==0);
   bat_low_mock=0;vendor_lowbat_ok=1u;
  }
+ /* 只下载了电视机键值（tv_only：有 irtv、无 irstb/blestb）时默认改走电视红外，
+  * 但用户按过切换键后必须尊重其选择——否则机顶盒侧会永久失效，
+  * 表现为"下载完电视键值，切到机顶盒模式仍发电视码"。 */
+ {
+  unsigned t=290000;
+  pm_value=PM_STATE_WORKING;connected=true;
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);   /* 目标 1，模式回机顶盒 */
+  s_mode_user_set=0u;                                    /* 模拟上电后用户未操作过 */
+  scan(t-200,0,0);scan(t-160,0,0);
+  ir_dl_mock=1u;ir_dl_tv_only=1u;
+  /* A) 未切换过：普通键强制走电视红外，不发 HID，且不改模式 */
+  assert(keys_are_tv_only());
+  {unsigned h=hid_presses,ir=ir_presses;uint8_t m=task_keyscan_control_mode();
+   scan(t,1u<<3,3);scan(t+20,1u<<3,0);
+   assert(hid_presses==h&&ir_presses==ir+1&&task_keyscan_control_mode()==m);}
+  scan(t+30,1u<<3,0);scan(t+40,0,0);scan(t+80,0,0);
+  /* B) 按电视机业务键：置用户标记，切电视 */
+  scan(t+200,1u<<12,12);scan(t+220,1u<<12,0);
+  assert(s_mode_user_set==1u&&task_keyscan_control_mode()==TASK_KEYSCAN_MODE_TV);
+  scan(t+230,1u<<12,0);scan(t+240,0,0);scan(t+280,0,0);
+  /* C) 再按直播键切回机顶盒：即使仍只有 irtv，tv_only 也必须让位 */
+  {unsigned h=hid_presses;
+   scan(t+400,1u<<23,23);scan(t+420,1u<<23,0);
+   assert(hid_presses==h+1&&last_hid_key==23);
+   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB&&!keys_are_tv_only());}
+  scan(t+430,1u<<23,0);scan(t+440,0,0);scan(t+480,0,0);
+  /* D) 普通键回到机顶盒：走 HID，一帧电视红外都不发 */
+  {unsigned h=hid_presses,ir=ir_presses;
+   scan(t+600,1u<<3,3);scan(t+620,1u<<3,0);
+   assert(hid_presses==h+1&&ir_presses==ir);}
+  scan(t+630,1u<<3,0);scan(t+640,0,0);scan(t+680,0,0);
+  ir_dl_mock=0u;ir_dl_tv_only=0u;
+ }
  puts("keys: POWER learning, held-entry suppression, silk-number key routing, feedback/save failure, OTA cancel/blue 1s-on-300ms-off LED ownership, UPG fail-code red blink with settle window and session deferral, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection, low-battery warn BLE/IR + 3 blinks + sleep PASS");return 0;}

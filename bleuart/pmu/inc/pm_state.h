@@ -10,7 +10,7 @@
  *        ↓                               ↓
  *     SILENT ──超时无按键──→ SLEEP    RECONNECTING
  *        │                      │         │
- *   KEY14+KEY3 组合键      按键唤醒   连接成功/超时→SLEEP
+ *   K7+K23 组合键          按键唤醒   连接成功/超时→SLEEP
  *        │                 (无绑定)        ↓
  *        ↓                      │      WORKING ←──按键/数据── STANDBY
  *    PAIRING ←─────────────────┘        │    \────无业务──→/    │
@@ -63,7 +63,7 @@ typedef enum {
  *         待机态下收到任何活动通知将立即切回工作态。
  */
 typedef enum {
-    PM_ACTIVITY_KEY        = 0,  /* 按键操作（按下/释放，含语音键 KEY15） */
+    PM_ACTIVITY_KEY        = 0,  /* 按键操作（按下/释放，含语音键 K16） */
     PM_ACTIVITY_VOICE      = 1,  /* 语音传输开始（保留，当前由按键覆盖）  */
     PM_ACTIVITY_PEER_DATA  = 2,  /* 对端（STB）数据下发，如 DTSS 写入    */
     PM_ACTIVITY_CAT1       = 3,  /* CAT1 模块收到网络数据                */

@@ -1,11 +1,10 @@
 /**
  * @file    ir_key_map.h
  * @brief   红外按键路由：歌华RC6机顶盒、NEC电视机及学习值
- * @note    物理按键号沿用 KEYSCAN_KEY1..29（见 app_keyscan.h）：
- *            KEY1 电视机电源 / KEY2 静音 / KEY3 电视 / KEY4 确认 / KEY5 左 /
- *            KEY6 右 / KEY7 下 / KEY8 主页 / KEY9 返回 / KEY10 菜单 /
- *            KEY11 频道+ / KEY12 音量+ / KEY13 频道- / KEY14 音量- /
- *            KEY15 语音 / KEY16 上 / KEY17 回看 / KEY18 机顶盒电源
+ * @note    物理按键号 == 原理图丝印号 == 逻辑键号（K1..K29），
+ *           唯一权威定义在 key_ids.h 的 TASK_KEYSCAN_*，此处不重复列表。
+ *          注意：序号 ≠ 键号（例如「上」是 K5、序号 8），旧文档里的
+ *          「KEY1..KEY18」是 2026-12-03 键位层重构前的编号，已废弃。
  *
  *          机顶盒默认使用歌华RC6；电视机电源及学习值支持原始波形、歌华RC6及NEC。
  *          学习值优先，歌华未定义键不发送；下方NEC表保留用于兼容查询。
@@ -79,7 +78,7 @@ static const uint8_t ir_default_cmd_table[IR_KEY_COUNT + 1u] =
 
 /**
  * @brief  查询物理按键的默认红外数据码
- * @param  key 物理按键号（KEYSCAN_KEY1..29）
+ * @param  key 物理按键号（K1..K29）
  * @return 默认数据码；按键号越界返回 0
  */
 static inline uint8_t ir_default_cmd(uint8_t key)
@@ -118,8 +117,10 @@ bool ir_user_switch_tv(void);
 
 /**
  * @brief  按物理键发送红外（学习波形优先，电视电源NEC，其余已定义键歌华RC6）
- * @param  key 物理按键号（KEYSCAN_KEY1..29）
- * @note   歌华未定义键不发送；已学习的NEC命令0x00仍有效；只有KEY1/2/3/17允许学习。
+ * @param  key 物理按键号（K1..K29）
+ * @note   歌华未定义键不发送；已学习的NEC命令0x00仍有效；
+ *         可学习键见 ir_key_policy.h 的白名单（16 键：
+ *         K1~K11、K13、K14、K17、K18、K19）。
  */
 bool ir_send_key(uint8_t key);
 

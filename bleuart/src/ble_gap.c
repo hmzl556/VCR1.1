@@ -652,7 +652,7 @@ peer_t ble_gap_get_peer(void)
 /* 配对广播 LED2 指示（外壳背面说明）：
  *   配对中（广播、未连接、无绑定）→ 蓝灯【持续快闪】
  *   配对成功（已连接或已绑定）    → 蓝灯【慢闪三下】，随后熄灭
- * 仅 KEY14+KEY3 组合键触发后 (g_pairing_active=true) 才走这段逻辑。 */
+ * 仅 音量- K7 + 机顶盒业务 K23 组合键触发后 (g_pairing_active=true) 才走这段逻辑。 */
 #define PAIRING_LED_FAST_MS       200U   /* 配对中快闪半周期 */
 #define PAIRING_LED_SLOW_MS       500U   /* 配对成功慢闪半周期 */
 #define PAIRING_LED_SUCCESS_TIMES 3U     /* 成功后慢闪次数 */

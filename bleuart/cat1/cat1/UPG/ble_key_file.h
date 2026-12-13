@@ -78,7 +78,7 @@ bool ble_key_file_lookup(uint8_t key_no, ble_hid_ent_t *e);
 
 /**
  * @brief 按物理键号查 HID 键值（内部先换算成表 B.1 序号）
- * @param phys_key 物理键号（KEYSCAN_KEY1..18）
+ * @param phys_key 物理键号（K1..K29）
  * @note  蓝牙发送层用这个入口，避免它自己去依赖 IR 层的序号表。
  */
 bool ble_key_file_lookup_phys(uint8_t phys_key, ble_hid_ent_t *e);
