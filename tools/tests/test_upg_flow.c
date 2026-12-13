@@ -55,9 +55,16 @@ volatile uint8_t g_audio_pcm_enabled = 1u;
 uint8_t task_keyscan_ctrl_target_stub;
 void task_keyscan_set_ctrl_target(uint8_t target) { task_keyscan_ctrl_target_stub = target; }
 
+/* 失败码回传（真实实现在 task_keyscan.c：蓝灯闪 N 下）；这里只记录最后一次值 */
+uint8_t task_keyscan_upg_err_stub;
+void task_keyscan_show_upg_error(uint8_t code) { task_keyscan_upg_err_stub = code; }
+
 /* ---------------- 桩：Flash（覆盖层 A/B + 升级标志扇区用真数组模拟，其余地址返回 0xFF） ---------------- */
 static uint8_t s_keystore[2][4096];
 static uint8_t s_flagsec[4096];
+
+/* >0：接下来的 N 次读返回全 0（模拟写失败/磨损扇区） */
+static int s_fail_read_after_write;
 
 /** @brief 地址映射；返回 -1 表示不在模拟区、按擦除态处理 */
 static int ks_map(uint32_t addr, uint32_t len)
@@ -101,6 +108,12 @@ uint32_t Qflash_Read(uint32_t addr, uint8_t *buf, uint32_t len)
     uint8_t *data;
 
     if (buf == NULL) {
+        return FlashOperationSuccess;
+    }
+    if (s_fail_read_after_write > 0) {
+        /* 模拟磨损扇区：写进去的数据读回来是 0，用于验证 upg_store_write 的回读比对 */
+        --s_fail_read_after_write;
+        memset(buf, 0x00, len);
         return FlashOperationSuccess;
     }
     idx = ks_map(addr, len);
@@ -1073,7 +1086,6 @@ static void write_case(void)
     assert(upg_store_erase_all());
     assert(upg_store_load(UPG_ST_IRTV, out, sizeof(out)) == 0u);
     assert(upg_store_load(UPG_ST_IRSTB, out, sizeof(out)) == 0u);
-
     /* 16) 升级标志：设置 → 任务上下文落盘 → 回读（掉电保持语义） */
     assert(upg_flag_load() == UPG_FLAG_NONE);
     {
@@ -1095,6 +1107,252 @@ static void write_case(void)
         assert(s_cap[0][3] == 0xF5u && s_cap[0][4] == 0xF5u
                && s_cap[0][5] == 0xF5u && s_cap[0][6] == 0x00u);
     }
+}
+
+/* ================= 加固回归：A1 重传包补回执 / A3 写后回读 / A4 压实越界 =================
+ * 现场故障形态：回执丢一次 → 主机重发同一包 → 旧固件丢弃且不回执 → 卡死 → 最后 CRC 不符报「写入失败」。
+ * 这里逐条验证加固后的行为。 */
+static void hardening_case(void)
+{
+    uint8_t blob[200];
+    uint8_t req[19];
+    uint8_t pkt[4 + 128];
+    uint8_t out[256];
+    uint16_t n;
+    uint16_t i;
+
+    for (i = 0u; i < sizeof(blob); ++i) {
+        blob[i] = (uint8_t)(i * 11u + 5u);
+    }
+
+    /* 17) A1：回执丢失后主机重传同一包，必须补回 0x18，且不重复写入 */
+    s_cap_n = 0u;
+    build_write_start(req, 64u, "irtv", 200u);
+    deliver(req, 19u);
+    upg_proto_poll();
+    assert(s_cap_n == 1u && s_cap[0][1] == 0x12u);
+
+    /* 第 0 包正常 */
+    pkt[0] = 0xF9u; pkt[1] = 0x14u; pkt[2] = 0u; pkt[3] = 64u;
+    memcpy(pkt + 4, blob, 64u);
+    s_cap_n = 0u;
+    deliver(pkt, 4u + 64u);
+    upg_proto_poll();
+    assert(s_cap_n >= 1u && s_cap[0][1] == 0x18u && s_cap[0][2] == 0u);
+
+    /* 主机没收到回执，重发第 0 包：只补回执，wr_expect 不前进、数据不重写 */
+    s_cap_n = 0u;
+    deliver(pkt, 4u + 64u);
+    assert(s_cap_n == 1u);                       /* 回调里直接补发，等 poll 都不用 */
+    assert(s_cap[0][1] == 0x18u && s_cap[0][2] == 0u && s_cap[0][3] == 64u);
+    assert(upg_ws()->st.wr_expect == 1u);        /* 没有因为重传而多计一包 */
+
+    /* 第 1 包照常接受，证明重传没有把状态机带偏 */
+    pkt[2] = 1u;
+    memcpy(pkt + 4, blob + 64, 64u);
+    s_cap_n = 0u;
+    deliver(pkt, 4u + 64u);
+    upg_proto_poll();
+    assert(s_cap_n >= 1u && s_cap[0][1] == 0x18u && s_cap[0][2] == 1u);
+
+    /* 收尾并提交，读回校验数据完整（重传没有写重、也没有漏写） */
+    pkt[2] = 2u; pkt[3] = 72u;
+    memcpy(pkt + 4, blob + 128, 72u);
+    s_cap_n = 0u;
+    deliver(pkt, 4u + 72u);
+    upg_proto_poll();
+    assert(s_cap_n >= 1u && s_cap[0][1] == 0x18u && s_cap[0][2] == 2u);
+    {
+        uint16_t crc = 0u;
+
+        crc = upg_crc16(blob, 200u, crc);
+        req[0] = 0xF9u; req[1] = 0x13u;
+        req[2] = (uint8_t)(crc >> 8); req[3] = (uint8_t)crc;
+        s_cap_n = 0u;
+        deliver(req, 4u);
+        upg_proto_poll();
+        assert(s_cap_n == 1u && s_cap[0][1] == 0x13u && s_cap[0][2] == 0x00u);
+    }
+    n = upg_store_load(UPG_ST_IRTV, out, sizeof(out));
+    assert(n == 200u && memcmp(out, blob, 200u) == 0);
+
+    /* 18) A3：Flash 写后回读不一致必须立刻失败（这里用只写不生效的桩模拟磨损扇区） */
+    assert(upg_store_erase_all());
+    {
+        upg_store_wr_t w;
+        uint32_t addr = 0u;
+        uint8_t chunk[64];
+
+        memset(chunk, 0xA5, sizeof(chunk));
+        memset(&w, 0, sizeof(w));
+        assert(upg_store_begin(&w, UPG_ST_IRSTB, 64u, &addr));
+        s_fail_read_after_write = 1;             /* 下一次读返回全 0 */
+        assert(upg_store_write(&w, chunk, 64u) == false);
+        s_fail_read_after_write = 0;
+        upg_store_abort(&w);
+        assert(upg_store_load(UPG_ST_IRSTB, out, sizeof(out)) == 0u);
+    }
+
+    /* 19) A4：压实超过扇区容量时拒绝，不得写穿到下一个扇区 */
+    {
+        /* 每份占 align4(12+2000+2)=2016B：两份 4048B 装得下，第三份必然装不下 */
+        uint8_t big[2000];
+        uint8_t big_out[2000];
+        uint32_t addr = 0u;
+        upg_store_wr_t w;
+
+        memset(big, 0x5A, sizeof(big));
+        /* 先塞两份大记录，第三份时压实必然装不下 */
+        memset(&w, 0, sizeof(w));
+        assert(upg_store_begin(&w, UPG_ST_IRTV, (uint16_t)sizeof(big), &addr));
+        assert(upg_store_write(&w, big, (uint16_t)sizeof(big)));
+        assert(upg_store_commit(&w, upg_crc16(big, (uint16_t)sizeof(big), 0u)));
+        memset(&w, 0, sizeof(w));
+        assert(upg_store_begin(&w, UPG_ST_BLETV, (uint16_t)sizeof(big), &addr));
+        assert(upg_store_write(&w, big, (uint16_t)sizeof(big)));
+        assert(upg_store_commit(&w, upg_crc16(big, (uint16_t)sizeof(big), 0u)));
+        /* 第 3 份要压实前两份（4048B）→ 装不下，必须拒绝而不是写穿 */
+        memset(&w, 0, sizeof(w));
+        assert(upg_store_begin(&w, UPG_ST_BLESTB, (uint16_t)sizeof(big), &addr) == false);
+        assert(w.busy == 0u);
+        /* 旧数据必须仍然可读（拒绝不影响已生效份），且没被写穿破坏 */
+        assert(upg_store_load(UPG_ST_IRTV, big_out, sizeof(big_out)) == (uint16_t)sizeof(big));
+        assert(memcmp(big_out, big, sizeof(big)) == 0);
+        assert(upg_store_load(UPG_ST_BLETV, big_out, sizeof(big_out)) == (uint16_t)sizeof(big));
+        assert(memcmp(big_out, big, sizeof(big)) == 0);
+    }
+
+    assert(upg_store_erase_all());
+}
+
+/* ================= 失败码回归：LED 闪灯用的错误码必须与实际失败分支一致 ================= */
+static void err_code_case(void)
+{
+    uint8_t blob[200];
+    uint8_t req[19];
+    uint8_t pkt[4 + 128];
+    uint16_t i;
+
+    for (i = 0u; i < sizeof(blob); ++i) {
+        blob[i] = (uint8_t)(i * 13u + 7u);
+    }
+
+    /* 20) 包序跳号 → UPG_ERR_PKT_SEQ(5) */
+    s_cap_n = 0u;
+    task_keyscan_upg_err_stub = 0xFFu;
+    build_write_start(req, 64u, "irstb", 200u);
+    deliver(req, 19u);
+    upg_proto_poll();
+    assert(task_keyscan_upg_err_stub == 0u);      /* 新写开始即清零 */
+
+    pkt[0] = 0xF9u; pkt[1] = 0x14u; pkt[2] = 5u; pkt[3] = 64u;   /* 期望 0，给 5 */
+    memcpy(pkt + 4, blob, 64u);
+    deliver(pkt, 4u + 64u);
+    assert(task_keyscan_upg_err_stub == 5u);      /* UPG_ERR_PKT_SEQ */
+
+    /* 收尾当前会话，否则下一轮 0x12 会被判 BUSY */
+    s_now += (uint32_t)(UPG_SESSION_IDLE_MS + 1000u);
+    upg_proto_poll();
+    assert(upg_session_busy() == false);
+
+    /* 21) CRC 不符 → UPG_ERR_CRC_MISMATCH(6) */
+    {
+        uint16_t crc = upg_crc16(blob, 200u, 0u);
+
+        s_cap_n = 0u;
+        build_write_start(req, 64u, "irstb", 200u);
+        deliver(req, 19u);
+        upg_proto_poll();
+        assert(s_cap_n == 1u && s_cap[0][1] == 0x12u && s_cap[0][2] == 0x00u);
+        /* 200B 分 4 包（64/64/64/8）全收下 */
+        {
+            uint16_t off = 0u;
+            uint8_t seq = 0u;
+
+            while (off < 200u) {
+                uint16_t n = (uint16_t)(200u - off);
+
+                if (n > 64u) {
+                    n = 64u;
+                }
+                pkt[0] = 0xF9u; pkt[1] = 0x14u;
+                pkt[2] = seq; pkt[3] = (uint8_t)n;
+                memcpy(pkt + 4, blob + off, n);
+                s_cap_n = 0u;
+                deliver(pkt, (uint16_t)(4u + n));
+                upg_proto_poll();
+                assert(s_cap_n >= 1u && s_cap[0][1] == 0x18u);
+                off = (uint16_t)(off + n);
+                ++seq;
+            }
+        }
+        /* 故意把 CRC1 改错 1 位 */
+        crc = (uint16_t)(crc ^ 0x5A5Au);
+        req[0] = 0xF9u; req[1] = 0x13u;
+        req[2] = (uint8_t)(crc >> 8); req[3] = (uint8_t)crc;
+        s_cap_n = 0u;
+        deliver(req, 4u);
+        upg_proto_poll();
+        assert(task_keyscan_upg_err_stub == 6u);      /* UPG_ERR_CRC_MISMATCH */
+    }
+
+    /* 22) 正常下载不得留下任何错误码 */
+    s_now += (uint32_t)(UPG_SESSION_IDLE_MS + 1000u);
+    upg_proto_poll();
+    assert(upg_session_busy() == false);
+    {
+        uint16_t crc = 0u;
+        uint16_t off = 0u;
+        uint8_t seq = 0u;
+
+        s_cap_n = 0u;
+        build_write_start(req, 64u, "irstb", 200u);
+        deliver(req, 19u);
+        upg_proto_poll();
+        assert(s_cap_n == 1u && s_cap[0][1] == 0x12u && s_cap[0][2] == 0x00u);
+        while (off < 200u) {
+            uint16_t n = (uint16_t)(200u - off);
+
+            if (n > 64u) {
+                n = 64u;
+            }
+            pkt[0] = 0xF9u; pkt[1] = 0x14u;
+            pkt[2] = seq; pkt[3] = (uint8_t)n;
+            memcpy(pkt + 4, blob + off, n);
+            s_cap_n = 0u;
+            deliver(pkt, (uint16_t)(4u + n));
+            upg_proto_poll();
+            crc = upg_crc16(pkt + 4, n, crc);
+            off = (uint16_t)(off + n);
+            ++seq;
+        }
+        req[0] = 0xF9u; req[1] = 0x13u;
+        req[2] = (uint8_t)(crc >> 8); req[3] = (uint8_t)crc;
+        s_cap_n = 0u;
+        deliver(req, 4u);
+        upg_proto_poll();
+        assert(task_keyscan_upg_err_stub == 0u);
+    }
+
+    /* 23) 写盘途中掉线 → UPG_ERR_SESSION_LOST(9) */
+    s_now += (uint32_t)(UPG_SESSION_IDLE_MS + 1000u);
+    upg_proto_poll();
+    s_cap_n = 0u;
+    build_write_start(req, 64u, "irstb", 200u);
+    deliver(req, 19u);
+    upg_proto_poll();
+    pkt[0] = 0xF9u; pkt[1] = 0x14u; pkt[2] = 0u; pkt[3] = 64u;
+    memcpy(pkt + 4, blob, 64u);
+    deliver(pkt, 4u + 64u);
+    upg_proto_poll();
+    s_peer_connected = 0;                          /* 第 2 包前断链 */
+    upg_proto_poll();
+    assert(task_keyscan_upg_err_stub == 9u);      /* UPG_ERR_SESSION_LOST */
+    assert(upg_session_busy() == false);
+    s_peer_connected = 1;
+    s_cccd_on = 1u;                                /* 断链清过订阅，后续用例要恢复 */
+
+    assert(upg_store_erase_all());
 }
 
 int main(void)
@@ -1205,6 +1463,40 @@ int main(void)
         }
     }
 
+    /* 6c) APP 用 "\0\n" 作行尾且版本串长度不同：替换后 0x00 必须保留，
+     *     否则回读总长比写入少 1 字节，APP 据此判定信息无效（首次连接显示"无"）。 */
+    {
+        static const uint8_t body[] = "fw:03\0\ntbi:1508\0\ntv:1\0\n";
+        uint8_t blob[200];
+        uint16_t blen = (uint16_t)(sizeof(body) - 1u);
+        uint16_t bcrc = upg_crc16(body, blen, 0u);
+
+        blob[0] = (uint8_t)(bcrc >> 8);
+        blob[1] = (uint8_t)(bcrc & 0xFFu);
+        blob[2] = (uint8_t)(blen >> 8);
+        blob[3] = (uint8_t)(blen & 0xFFu);
+        memcpy(blob + 4u, body, blen);
+        run_write("usr1", blob, (uint16_t)(4u + blen), 64u, false);
+
+        s_cap_n = 0u;
+        build_read_req(req, "usr1");
+        deliver(req, 11u);
+        assert(s_cap_n == 1u);
+        expect_read_ready(0u, (uint16_t)(blen + 10u));  /* "03" → "02020000" 正文增长 6 字节 */
+        upg_proto_poll();
+        assert(s_cap_n == 2u);
+        assert(s_cap[1][1] == 0x14u);
+        assert((uint16_t)((s_cap[1][6] << 8) | s_cap[1][7]) == (uint16_t)(blen + 6u));
+        /* 数据包 +4 起：CRC(2)+len(2)+文本 */
+        assert(memcmp(s_cap[1] + 8, "fw:02020000", 11u) == 0);
+        assert(s_cap[1][19] == 0x00u && s_cap[1][20] == (uint8_t)'\n');   /* 行尾完整 */
+        assert(memcmp(s_cap[1] + 21, "tbi:1508", 8u) == 0);              /* 后续字段保留 */
+        upg_proto_poll();
+        assert(s_cap_n == 3u && s_cap[2][3] == 0u);                      /* 终止帧 */
+
+        assert(upg_store_erase_all());
+    }
+
     /* 7) 通知发送失败时不得推进偏移，下一轮重发同一序号 */
     s_cap_n = 0u;
     build_read_req(req, "rel0");
@@ -1272,6 +1564,12 @@ int main(void)
     /* ================= P2：写入链路 + A/B 覆盖层 ================= */
     write_case();
 
+    /* ================= 加固回归：重传补回执 / 写后回读 / 压实越界 ================= */
+    hardening_case();
+
+    /* ================= 失败码回归：LED 闪灯码与失败分支一致 ================= */
+    err_code_case();
+
     /* ================= P3.1：ETV 解析 ================= */
     etv_case();
 
@@ -1295,6 +1593,9 @@ int main(void)
          "disconnect restores adv, OTA takeover keeps adv untouched, "
          "read after idle timeout still delivers, "
          "write irstb commit + crc reject + A/B rotate, "
+         "dup packet re-ack without double write, write-verify rejects worn sector, "
+         "compaction overflow refused instead of spilling into next sector, "
+         "LED error codes 5/6/9 match their failure branches, "
          "flag persist, ETV parse (header/table/key/carrier), encode PW/BP waveform, download-layer send PASS");
     return 0;
 }

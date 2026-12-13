@@ -46,4 +46,18 @@ int main(void){unsigned i,n;uint8_t f[547];BOOTLOAD_PARA_STRUCT para;OTA_CHECKPO
  assert(!udp_ota_session_busy()&&system_resets==1&&restarted==1);assert(!udp_bootload_read_para(&para)&&para.prog_success_flag!=OTA_UPGRADE_FLAG);
  /* 441 x 512 = 225,792 B exceeds the 220K APP1/APP2 partition, so the session must be refused. */
  reset();udp_ota_init();n=erases;udp_ota_on_tag11_task(0x0202,441);udp_ota_on_tag11_task(0x0201,10);assert(!udp_ota_session_busy()&&erases==n);
- puts("OTA integrated flow: complete 400-chunk image, reset/resume at chunk 8, duplicate/out-of-order rejection, PAUSE/retry, IR-bank preservation, final read failure forbids install PASS");return 0;}
+ /* Boot completion hint: after a successful install the app sees the done marker,
+  * then flashes the blue LED a fixed number of times (300ms on/off x5) and clears it.
+  * The download slow-blink must not run concurrently (phase is IDLE on boot). */
+ reset();assert(udp_bootload_write_done_marker()==0);now_ms=1000;udp_ota_init();
+ assert(s_led_blink_active==1u&&s_led_blink_left==OTA_LED_DONE_BLINK_TIMES&&!blue);
+ {unsigned k,pulses=0,prev=blue,finish=0;
+  for(k=0;k<200;k++){now_ms+=50;udp_ota_boot_indicate_poll();if(!prev&&blue)++pulses;prev=blue;
+   if(!finish&&!s_led_blink_active)finish=now_ms;}
+  assert(pulses==OTA_LED_DONE_BLINK_TIMES&&!blue&&!s_led_blink_active);
+  /* 每闪一次占 亮+灭 一个周期，总时长必须与 300ms/300ms 对得上 */
+  assert(finish==1000u+(OTA_LED_DONE_ON_MS+OTA_LED_DONE_OFF_MS)*OTA_LED_DONE_BLINK_TIMES);
+  assert(!udp_bootload_is_done_marker_set());}
+ /* Marker gone: a later poll must stay quiet. */
+ now_ms+=1000;udp_ota_boot_indicate_poll();assert(!blue);
+ puts("OTA integrated flow: complete 400-chunk image, reset/resume at chunk 8, duplicate/out-of-order rejection, PAUSE/retry, IR-bank preservation, final read failure forbids install, boot done hint 5 blue pulses PASS");return 0;}

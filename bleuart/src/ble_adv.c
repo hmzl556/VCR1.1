@@ -261,11 +261,18 @@ int ble_adv_start(void)
     return 0;
 }
 
+/* 断链时两处都会重启广播（UPG 会话收尾 + GAP 断连处理），实测日志里出现两遍
+ * "Starting BLE Advertising for Pairing" 并触发 SDK 的 _command_error(0x0c)。
+ * 用「当前广播类型」去重：连接建立、休眠、OTA/UPG 独占都会调用 ble_adv_stop()，
+ * 那里清 0，因此真正的重启路径不受影响。 */
+static uint8_t s_adv_mode;   /* 0=未广播 1=配对 2=回连（唤醒广播先 stop 再自建，不参与去重） */
+
 int ble_adv_stop(void)
 {
     uint8_t adv_hadl = 0x01;
     // 关闭 adv handle 0x01
     le_adv_disable(1, &adv_hadl, NULL, NULL);
+    s_adv_mode = 0u;
 
     return 0;
 }
@@ -274,10 +281,14 @@ void ble_adv_start_pairing(void)
 {
     // 配对态：可连接非定向、受限可发现广播
     // 符合GY/T 407-2024 条款附录C.1
+    if (s_adv_mode == 1u) {
+        return;                       /* 同一轮内重复启动，跳过 */
+    }
     co_printf("Starting BLE Advertising for Pairing...\n");
     // 先移除旧 handle，再添加配对态参数并启用
     le_adv_remove(0x01, NULL, NULL);
     le_adv_add(&adv_par_pairing, NULL, NULL);
+    s_adv_mode = 1u;
     ble_adv_start();
 }
 
@@ -285,10 +296,14 @@ void ble_adv_start_reconnect(void)
 {
     // 回连态：可连接非定向、不可发现广播
     // 符合GY/T 407-2024 条款附录C.1
+    if (s_adv_mode == 2u) {
+        return;                       /* 同一轮内重复启动，跳过 */
+    }
     co_printf("Starting BLE Advertising for Reconnection...\n");
     // 先移除旧 handle，再添加回连态参数并启用
     le_adv_remove(0x01, NULL, NULL);
     le_adv_add(&adv_par_reconnect, NULL, NULL);
+    s_adv_mode = 2u;
     ble_adv_start();
 }
 

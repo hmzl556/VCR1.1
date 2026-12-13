@@ -19,6 +19,16 @@
 #define UPG_REQUIRE_AUTH   0
 #endif
 
+/* 键值下载失败码：失败后用蓝灯闪 N 下告知现场。
+ * 客户现场接不到串口，这是唯一能让操作者看到原因的通道；
+ * 每码对应一个明确的失败分支，与串口日志里的关键字一一对应。 */
+#define UPG_ERR_NONE            0u
+#define UPG_ERR_STORE_WRITE     3u   /**< Flash 写入后回读校验失败 */
+#define UPG_ERR_PKT_SEQ         5u   /**< 下行包序错乱 */
+#define UPG_ERR_CRC_MISMATCH    6u   /**< 终止读写时 CRC2 != CRC1 */
+#define UPG_ERR_WRITE_START     8u   /**< 启动写失败（擦扇区/压实/空间不足） */
+#define UPG_ERR_SESSION_LOST    9u   /**< 写盘途中链路断开 */
+
 void upg_proto_init(void);
 
 /** @brief 对端已订阅通知：进入会话并主动发起认证 */

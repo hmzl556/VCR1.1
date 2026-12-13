@@ -17,8 +17,7 @@ uint32_t app_now_ms(void);
 
 /**
  * 复位前运行时长诊断（跨复位保留，用于定位复位时刻）。
- * SRAM 保留区 0x2000BBE0 共 32B，crash[0..2] 归 HardFault，
- * 这里用 crash[3]=uptime、crash[4]=magic，crash[5] 归握手失败标记。
+ * 见 gmem.c 里 SRAM 保留区（0x2000BBE0 起 32B）的布局表。
  * PIN/IWDG/SFT 复位不清 SRAM，可读回；POR/待机唤醒会丢失，靠 magic 判别。
  */
 void rst_diag_save_uptime(void);
@@ -35,12 +34,37 @@ void rst_diag_save_uptime(void);
 #define RST_DIAG_HS_ADDR    0x2000BBF4u
 #define RST_DIAG_HS_MAGIC   0x48464149u   /* "HFAI" */
 
+/** [MEM ] 内存占用周期报告 —— 调试开关，量产改 0 */
+#define MEM_REPORT_ENABLE   1
+
 /**
  * @brief  取走上次复位前的运行时长并清除记录
  * @param  out_ms 输出毫秒数
  * @return 0=有有效记录; -1=无记录（首次上电或已取过）
  */
 int rst_diag_take_uptime(uint32_t *out_ms);
+
+/** MCU_STACK 区域总字节数（由链接符号算出，与 startup 的 Stack_Size 自洽） */
+uint32_t stack_region_bytes(void);
+
+/**
+ * @brief  主栈（MCU_STACK）自本次复位以来的峰值占用
+ * @return 已用字节数；0 表示无有效水位（复位路径未做 0xA5 预填充）
+ * @note   依赖 startup_br1601x.s 的 Reset_Handler 预填充，用于判断 1KB 主栈是否够用。
+ */
+uint32_t stack_peak_used(void);
+
+/**
+ * @brief  该地址是否落在主栈 MCU_STACK 区间内
+ * @note   崩溃 PC 落在栈区，说明栈被踩坏或函数指针野跳到了栈上。
+ */
+uint8_t stack_addr_inside(uint32_t addr);
+
+/**
+ * @brief  C 堆总容量（字节）
+ * @note   应用与 BLE 协议栈共用这块堆，已实测不能压小。
+ */
+uint32_t heap_total_bytes(void);
 
 void initialGmem(void);
 

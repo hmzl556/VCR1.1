@@ -115,23 +115,36 @@ static uint32_t      s_cgatt_next_ms;       /* 下次允许发 CGATT? 的时刻 
 static uint32_t      s_create_quiet_ms;     /* ECSOCR 静默期起点 */
 #endif
 
-/* Fallback only: start normal 115200 CSCON immediately after existing boot
- * delay. Enter this recovery path only if that first command has no valid
- * response. All fallback timer waits return to the BLE task. */
+/* Fallback only: start normal CSCON at the configured rate immediately after
+ * existing boot delay. Enter this recovery path only if that first command has
+ * no valid response. All fallback timer waits return to the BLE task. */
 #define CAT1_BAUD_SETTLE_MS       100U
 #define CAT1_BAUD_RUN_WAIT_MS     300U
 #define CAT1_BAUD_BOOT_WAIT_MS   1000U
-#define CAT1_BAUD_IPR_WAIT_MS     300U
+/* CAT1_BAUD_IPR_WAIT_MS 见 cat1_udp_config.h（手册最大响应 5s） */
 #define CAT1_BAUD_ROUNDS            3U
 
 enum {
     BAUD_SYNC_INIT = 0, BAUD_SYNC_RUN_SETTLE, BAUD_SYNC_RUN_WAIT,
     BAUD_SYNC_BOOT_SETTLE, BAUD_SYNC_BOOT_WAIT, BAUD_SYNC_IPR_WAIT,
     BAUD_SYNC_VERIFY_SETTLE, BAUD_SYNC_VERIFY_WAIT, BAUD_SYNC_DONE,
-    BAUD_SYNC_FAIL
+    BAUD_SYNC_FAIL, BAUD_SYNC_DIAG_WAIT
 };
 static uint8_t s_baud_phase, s_baud_round;
 static uint32_t s_baud_started_ms, s_baud_changed_ms;
+static uint32_t s_baud_target;      /* 本轮尝试的目标速率 */
+static uint8_t  s_baud_fallback;    /* 1=已退到兜底速率，不再尝试抬速 */
+static uint32_t s_baud_local;       /* USART1 当前实际速率（映射 SetBaudrate 结果） */
+static uint32_t s_baud_known;       /* 最近一次收到有效应答的速率，用于快速回退 */
+static uint8_t  s_baud_diag_done;   /* 每次上电只问一次 AT+IPR=? */
+static char     s_baud_cmd[24];
+
+static int cat1_baud_set_local(uint32_t baud)
+{
+    if (USART1_CAT1_SetBaudrate(baud) != 0) return -1;
+    s_baud_local = baud;
+    return 0;
+}
 
 static void cat1_ecso_issue_ecsorf(void);
 static void cat1_ecso_try_start_ecsorf_read(void);
@@ -1211,19 +1224,84 @@ static void cat1_baud_issue(const char *cmd, uint32_t timeout_ms)
 
 static int cat1_baud_fail(void)
 {
-    (void)USART1_CAT1_SetBaudrate(115200U);
+    (void)cat1_baud_set_local(CAT1_MODEM_BAUD_FALLBACK);
     s_baud_phase = BAUD_SYNC_FAIL;
-    co_printf("[CAT1] baud sync failed (115200/9600)\r\n");
+    co_printf("[CAT1] baud sync failed (all rates)\r\n");
     return CAT1_SETUP_FAIL;
 }
 
 static int cat1_baud_retry(void)
 {
     if (++s_baud_round >= CAT1_BAUD_ROUNDS) return cat1_baud_fail();
-    if (USART1_CAT1_SetBaudrate(115200U) != 0) return cat1_baud_fail();
+    if (cat1_baud_set_local(CAT1_MODEM_BAUD_FALLBACK) != 0) return cat1_baud_fail();
     s_baud_changed_ms = sdk_timer_get_current_ms();
     s_baud_phase = BAUD_SYNC_RUN_SETTLE;
     return CAT1_SETUP_BUSY;
+}
+
+/**
+ * @brief  结束同步：可选先问一次模组支持的速率，再判 DONE
+ * @note   诊断只做一次、只读，失败也不影响同步结果。
+ */
+static int cat1_baud_finish(void)
+{
+    co_printf("[CAT1] baud %u ready, sync=%u ms\r\n",
+              (unsigned)s_baud_local,
+              (unsigned)(sdk_timer_get_current_ms() - s_baud_started_ms));
+#if CAT1_BAUD_DIAG_DUMP
+    if (s_baud_diag_done == 0U) {
+        s_baud_diag_done = 1U;
+        cat1_baud_issue("AT+IPR=?", CAT1_BAUD_IPR_WAIT_MS);
+        s_baud_phase = BAUD_SYNC_DIAG_WAIT;
+        return CAT1_SETUP_BUSY;
+    }
+#endif
+    s_baud_phase = BAUD_SYNC_DONE;
+    return CAT1_SETUP_OK;
+}
+
+/**
+ * @brief  在当前速率上与模组协商目标速率（AT+IPR，AUTO_SAVE 掉电保存）
+ * @note   只切本地速率去验证，模组是否真的接受由随后的 AT 应答决定；
+ *         不接受时不会把本地留在高速率上。
+ */
+static int cat1_baud_raise(void)
+{
+    (void)snprintf(s_baud_cmd, sizeof(s_baud_cmd), "AT+IPR=%u", (unsigned)s_baud_target);
+    co_printf("[CAT1] baud %u up to %u\r\n",
+              (unsigned)s_baud_local, (unsigned)s_baud_target);
+    cat1_baud_issue(s_baud_cmd, CAT1_BAUD_IPR_WAIT_MS);
+    s_baud_phase = BAUD_SYNC_IPR_WAIT;
+    return CAT1_SETUP_BUSY;
+}
+
+/**
+ * @brief  目标速率验证失败：回到最后应答过的速率，不再从 9600 重扫
+ * @note   重扫一轮要 1.2 秒，而 s_baud_known 已经证明能用，直接切回去确认即可。
+ */
+static int cat1_baud_verify_failed(void)
+{
+    if (s_baud_known != 0U) {
+        co_printf("[CAT1] baud %u not accepted, keep %u\r\n",
+                  (unsigned)s_baud_target, (unsigned)s_baud_known);
+        s_baud_fallback = 1U;
+        s_baud_target   = s_baud_known;
+        if (cat1_baud_set_local(s_baud_known) != 0) return cat1_baud_fail();
+        s_baud_changed_ms = sdk_timer_get_current_ms();
+        s_baud_phase = BAUD_SYNC_RUN_SETTLE;
+        return CAT1_SETUP_BUSY;
+    }
+    if (s_baud_fallback == 0U && s_baud_target != CAT1_MODEM_BAUD_FALLBACK) {
+        /* 还没拿到任何应答：退到兜底速率重新探测 */
+        s_baud_fallback = 1U;
+        s_baud_target   = CAT1_MODEM_BAUD_FALLBACK;
+        s_baud_round    = 0U;
+        if (cat1_baud_set_local(9600U) != 0) return cat1_baud_fail();
+        s_baud_changed_ms = sdk_timer_get_current_ms();
+        s_baud_phase = BAUD_SYNC_BOOT_SETTLE;
+        return CAT1_SETUP_BUSY;
+    }
+    return cat1_baud_retry();
 }
 
 static int cat1_baud_sync_step(void)
@@ -1235,7 +1313,11 @@ static int cat1_baud_sync_step(void)
     if (s_baud_phase == BAUD_SYNC_INIT) {
         s_baud_started_ms = s_baud_changed_ms = now;
         s_baud_round = 0U;
-        if (USART1_CAT1_SetBaudrate(9600U) != 0) return cat1_baud_fail();
+        s_baud_target = CAT1_MODEM_BAUD;
+        s_baud_fallback = 0U;
+        s_baud_diag_done = 0U;
+        s_baud_known = 0U;
+        if (cat1_baud_set_local(9600U) != 0) return cat1_baud_fail();
         s_baud_phase = BAUD_SYNC_BOOT_SETTLE;
         return CAT1_SETUP_BUSY;
     }
@@ -1256,26 +1338,42 @@ static int cat1_baud_sync_step(void)
     }
     mr = cat1_modem_step();
     if (mr == CAT1_MODEM_BUSY) return CAT1_SETUP_BUSY;
+    if (s_baud_phase == BAUD_SYNC_DIAG_WAIT) {
+#if CAT1_BAUD_DIAG_DUMP
+        co_printf("[CAT1] IPR test rsp: %s\r\n",
+                  (s_modem_rsp[0] != '\0') ? s_modem_rsp : "(empty)");
+#endif
+        s_baud_phase = BAUD_SYNC_DONE;
+        return CAT1_SETUP_OK;
+    }
     if (s_baud_phase == BAUD_SYNC_RUN_WAIT || s_baud_phase == BAUD_SYNC_VERIFY_WAIT) {
         if (mr == CAT1_MODEM_OK) {
-            s_baud_phase = BAUD_SYNC_DONE;
-            co_printf("[CAT1] baud 115200 ready, sync=%u ms\r\n",
-                      (unsigned)(now-s_baud_started_ms));
-            return CAT1_SETUP_OK;
+            s_baud_known = s_baud_local;
+            /* 已建立起通信但还没到目标速率：借这条链路把模组抬上去。
+             * 模组不接受时由下面的 VERIFY 失败分支退回 s_baud_known。 */
+            if (s_baud_fallback == 0U && s_baud_local != s_baud_target) {
+                return cat1_baud_raise();
+            }
+            return cat1_baud_finish();
         }
-        if (s_baud_phase == BAUD_SYNC_VERIFY_WAIT) return cat1_baud_retry();
-        if (USART1_CAT1_SetBaudrate(9600U) != 0) return cat1_baud_fail();
+        if (s_baud_phase == BAUD_SYNC_VERIFY_WAIT) return cat1_baud_verify_failed();
+        if (cat1_baud_set_local(9600U) != 0) return cat1_baud_fail();
         s_baud_changed_ms = now;
         s_baud_phase = BAUD_SYNC_BOOT_SETTLE;
     } else if (s_baud_phase == BAUD_SYNC_BOOT_WAIT) {
         if (mr != CAT1_MODEM_OK) return cat1_baud_retry();
-        co_printf("[CAT1] baud 9600 confirmed, set 115200\r\n");
-        cat1_baud_issue("AT+IPR=115200",CAT1_BAUD_IPR_WAIT_MS);
-        s_baud_phase = BAUD_SYNC_IPR_WAIT;
+        s_baud_known = 9600U;
+        return cat1_baud_raise();
     } else if (s_baud_phase == BAUD_SYNC_IPR_WAIT) {
         /* IPR may answer at either old/new baud: only the following AT at
-         * 115200 proves success. An IPR OK alone is never sufficient. */
-        if (USART1_CAT1_SetBaudrate(115200U) != 0) return cat1_baud_fail();
+         * the target rate proves success. An IPR OK alone is never sufficient.
+         * ERROR means the module refuses this rate — verification will fail
+         * and cat1_baud_verify_failed() returns to s_baud_known. */
+        if (mr == CAT1_MODEM_FAIL) {
+            co_printf("[CAT1] IPR %u -> %s\r\n", (unsigned)s_baud_target,
+                      (s_modem_rsp[0] != '\0') ? s_modem_rsp : "(no reply)");
+        }
+        if (cat1_baud_set_local(s_baud_target) != 0) return cat1_baud_fail();
         s_baud_changed_ms = now;
         s_baud_phase = BAUD_SYNC_VERIFY_SETTLE;
     } else return cat1_baud_fail();
@@ -1703,7 +1801,7 @@ int cat1_skt_udp_setup_step(void)
         int baud_rc = cat1_baud_sync_step();
         if (baud_rc == CAT1_SETUP_FAIL) s_setup_phase = SETUP_PHASE_FAIL;
         if (baud_rc != CAT1_SETUP_OK) return baud_rc;
-        /* Verified 115200: restart normal setup, including CSCON. */
+        /* Verified target rate: restart normal setup, including CSCON. */
         s_setup_phase = SETUP_PHASE_IDLE;
     }
 
@@ -1718,7 +1816,8 @@ int cat1_skt_udp_setup_step(void)
 		}
         if (mr == CAT1_MODEM_FAIL && s_setup_phase == SETUP_PHASE_CSCON &&
             s_baud_phase == BAUD_SYNC_INIT) {
-            co_printf("[CAT1] 115200 no response, try 9600\r\n");
+            co_printf("[CAT1] baud %u no response, try 9600\r\n",
+                      (unsigned)CAT1_MODEM_BAUD);
             return cat1_baud_sync_step();
         }
         /* A recognized OK/ERROR reply proves the current UART rate. Keep

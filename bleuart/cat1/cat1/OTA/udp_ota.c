@@ -60,12 +60,22 @@ static uint16_t s_chunk_seq;
 static uint8_t  s_chunk_need_prepare;
 
 static uint8_t s_led_blink_active;
-static uint32_t s_led_blink_start_ms;
+static uint8_t s_led_blink_left;   /* 完成提示剩余快闪次数 */
 static uint32_t s_led_blink_last_ms;
 static uint8_t s_led_blink_on;
 
 static uint32_t s_dl_led_last_ms;
 static uint8_t  s_dl_led_on;
+
+static uint32_t udp_ota_now_ms(void);
+
+/** 下载指示起点：蓝灯点亮并复位计时（首片、续传、PAUSE 后恢复各调用一次） */
+static void udp_ota_led_dl_start(void)
+{
+	SETLED2;
+	s_dl_led_on = 1u;
+	s_dl_led_last_ms = udp_ota_now_ms();
+}
 static uint32_t s_wait_chunk_since_ms;
 static uint16_t s_chunk_retry_count;
 static uint16_t s_stall_watch_written;
@@ -259,7 +269,7 @@ static void udp_ota_fail(uint8_t status)
 	(void)status;
 	udp_ota_session_exit();
 	udp_bootload_clear_checkpoint();
-	CLRLED1;
+	CLRLED2;
 	s_chunk_pending = 0u;
 	s_chunk_need_prepare = 0u;
 	s_dl_phase = OTA_DL_IDLE;
@@ -306,7 +316,7 @@ static void udp_ota_pause(uint8_t reason)
 	          (unsigned)s_written_seq, (unsigned)s_expect_seq,
 	          (unsigned)s_chunk_retry_count);
 
-	CLRLED1;
+	CLRLED2;
 	s_chunk_pending = 0u;
 	s_chunk_need_prepare = 0u;
 	s_dl_phase = OTA_DL_IDLE;
@@ -389,7 +399,7 @@ static uint8_t udp_ota_try_resume_from_checkpoint(uint16_t sw_version_bcd,
 	s_chunk_retry_count = 0u;
 	udp_ota_clear_uplink_cache();
 	s_dl_phase = OTA_DL_NEED_SEND;
-	SETLED1;
+	udp_ota_led_dl_start();
 	udp_ota_session_enter();
 
 	co_printf("[OTA  ] Tag11 RESUME ver=0x%04X written=%u/%u, req chunk %u\r\n",
@@ -425,10 +435,11 @@ void udp_ota_init(void)
 
 	if (udp_bootload_is_done_marker_set() != 0u) {
 		s_led_blink_active = 1u;
-		s_led_blink_start_ms = udp_ota_now_ms();
-		s_led_blink_last_ms = s_led_blink_start_ms;
+		s_led_blink_left = OTA_LED_DONE_BLINK_TIMES;
+		s_led_blink_last_ms = udp_ota_now_ms();
 		s_led_blink_on = 0u;
-		co_printf("[OTA  ] boot marker detected, LED1 blink 3s\r\n");
+		co_printf("[OTA  ] boot marker detected, LED2 blink %u times\r\n",
+		          (unsigned)OTA_LED_DONE_BLINK_TIMES);
 	}
 }
 
@@ -587,8 +598,8 @@ int udp_ota_on_rx(const uint8_t *pdu, uint16_t pdu_len)
 		s_para.prog_length = s_prog_end - s_prog_start + 1u;
 		s_para.prog_checksum = (uint32_t)s_saved_checksum;
 		s_chunk_need_prepare = 1u;
-		SETLED1;
-		co_printf("\r\n[OTA  ] chunk1 csum=0x%04X len=%u LED1 ON\r\n\r\n",
+		udp_ota_led_dl_start();
+		co_printf("\r\n[OTA  ] chunk1 csum=0x%04X len=%u LED2 ON\r\n\r\n",
 		          (unsigned)s_saved_checksum, (unsigned)s_para.prog_length);
 	} else if (info.total_packets != s_total_packets
 	           || info.new_version != s_new_version) {
@@ -631,9 +642,11 @@ void udp_ota_poll_work(void)
 	}
 
 	cat1_skt_udp_pump_urc();
-	co_printf("[OTA  ] chunk %u/%u @ 0x%08lX\r\n",
-	          (unsigned)s_chunk_seq, (unsigned)s_total_packets,
-	          (unsigned long)udp_bootload_staged_addr());
+	if (OTA_PROGRESS_LOG != 0u) {
+		co_printf("[OTA  ] chunk %u/%u @ 0x%08lX\r\n",
+		          (unsigned)s_chunk_seq, (unsigned)s_total_packets,
+		          (unsigned long)udp_bootload_staged_addr());
+	}
 
 	s_chunk_pending = 0u;
 	s_written_seq = s_chunk_seq;
@@ -691,10 +704,12 @@ int udp_ota_poll_tx_get(const uint8_t **frame, uint16_t *len)
 			return -2;
 		}
 		s_uplink_built = 1u;
-		co_printf("\r\n[OTA  ] uplink req_seq=%u status=%u len=%u\r\n",
-		          (unsigned)s_pending_uplink.req_seq,
-		          (unsigned)s_pending_uplink.status,
-		          (unsigned)s_uplink_len);
+		if (OTA_PROGRESS_LOG != 0u) {
+			co_printf("\r\n[OTA  ] uplink req_seq=%u status=%u len=%u\r\n",
+			          (unsigned)s_pending_uplink.req_seq,
+			          (unsigned)s_pending_uplink.status,
+			          (unsigned)s_uplink_len);
+		}
 #if OTA_DEBUG_DUMP_TX
 		ota_debug_dump_tx_req1(&s_pending_uplink, s_uplink_buf, s_uplink_len);
 #endif
@@ -867,7 +882,7 @@ static uint8_t udp_ota_resume_after_pause(void)
 	s_wait_chunk_since_ms = 0u;
 	udp_ota_clear_uplink_cache();
 	s_dl_phase = OTA_DL_NEED_SEND;
-	SETLED1;
+	udp_ota_led_dl_start();
 	s_stall_watch_written = s_written_seq;
 	s_stall_watch_since_ms = 0u;
 
@@ -939,22 +954,27 @@ uint8_t udp_ota_take_pause_event(void)
 void udp_ota_download_led_poll(void)
 {
 	uint32_t now_ms;
+	uint32_t period;
 
 	if (s_dl_phase == OTA_DL_IDLE || s_led_blink_active != 0u) {
 		return;
 	}
 
 	now_ms = udp_ota_now_ms();
-	if ((now_ms - s_dl_led_last_ms) < OTA_LED_BLINK_PERIOD_MS) {
+	/* 亮灭时长不对称：亮 1s / 灭 300ms，视觉上偏"常亮带暗闪"，
+	 * 不再像故障报警；两相都用同一状态位翻转。 */
+	period = (s_dl_led_on != 0u) ? OTA_LED_ON_MS : OTA_LED_OFF_MS;
+	if ((now_ms - s_dl_led_last_ms) < period) {
 		return;
 	}
 
 	s_dl_led_last_ms = now_ms;
-	s_dl_led_on = (uint8_t)(s_dl_led_on ^ 1u);
 	if (s_dl_led_on != 0u) {
-		SETLED1;
+		CLRLED2;
+		s_dl_led_on = 0u;
 	} else {
-		CLRLED1;
+		SETLED2;
+		s_dl_led_on = 1u;
 	}
 }
 
@@ -990,29 +1010,33 @@ uint8_t udp_ota_poll_watchdog(void)
 void udp_ota_boot_indicate_poll(void)
 {
 	uint32_t now_ms;
-	uint32_t elapsed;
+	uint32_t period;
 
 	if (s_led_blink_active == 0u) {
 		return;
 	}
 
 	now_ms = udp_ota_now_ms();
-	elapsed = now_ms - s_led_blink_start_ms;
-	if (elapsed >= OTA_LED_BLINK_DURATION_MS) {
-		CLRLED1;
-		udp_bootload_clear_done_marker();
-		s_led_blink_active = 0u;
-		co_printf("[OTA  ] boot indicate done\r\n");
+	period = (s_led_blink_on != 0u) ? OTA_LED_DONE_ON_MS : OTA_LED_DONE_OFF_MS;
+	if ((now_ms - s_led_blink_last_ms) < period) {
 		return;
 	}
+	s_led_blink_last_ms = now_ms;
 
-	if ((now_ms - s_led_blink_last_ms) >= OTA_LED_BLINK_PERIOD_MS) {
-		s_led_blink_last_ms = now_ms;
-		s_led_blink_on = (uint8_t)(s_led_blink_on ^ 1u);
-		if (s_led_blink_on != 0u) {
-			SETLED1;
-		} else {
-			CLRLED1;
+	if (s_led_blink_on != 0u) {
+		s_led_blink_on = 0u;
+		CLRLED2;
+		/* 最后一闪收尾：清 marker 后不再响应，避免重复提示 */
+		if (s_led_blink_left == 0u) {
+			udp_bootload_clear_done_marker();
+			s_led_blink_active = 0u;
+			co_printf("[OTA  ] boot indicate done\r\n");
+		}
+	} else {
+		s_led_blink_on = 1u;
+		SETLED2;
+		if (s_led_blink_left != 0u) {
+			--s_led_blink_left;
 		}
 	}
 }

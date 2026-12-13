@@ -11,8 +11,14 @@
 
 #include <stdint.h>
 
-#define OTA_LED_BLINK_PERIOD_MS      100u
-#define OTA_LED_BLINK_DURATION_MS    3000u
+/* 升级指示走蓝灯（LED2）慢闪：亮 1s / 灭 300ms，弱化"故障"观感 */
+#define OTA_LED_ON_MS                1000u
+#define OTA_LED_OFF_MS                300u
+
+/* 升级完成提示：快闪固定次数，与下载中的慢闪区分开 */
+#define OTA_LED_DONE_BLINK_TIMES        5u
+#define OTA_LED_DONE_ON_MS            300u
+#define OTA_LED_DONE_OFF_MS           300u
 
 void udp_ota_init(void);
 void udp_ota_on_udp_ready(void);

@@ -37,6 +37,11 @@ void task_keyscan_set_control_mode(uint8_t mode);
 
 /** @brief 设置 APP 下发的控制目标 1~4（越界忽略）；锁定类目标同时复位易失模式 */
 void task_keyscan_set_ctrl_target(uint8_t target);
+
+/** @brief 记录/取消键值下载失败码（0=取消），失败后由蓝灯闪 N 下报码 */
+void task_keyscan_show_upg_error(uint8_t code);
+/** @brief 失败码闪灯是否占用 LED2（含闪完后的短暂静默期） */
+uint8_t task_keyscan_upg_err_active(void);
 #define TASK_KEYSCAN_MODE_STB 0U
 #define TASK_KEYSCAN_MODE_TV  1U
 

@@ -230,6 +230,7 @@ static bool flash_write_span(uint32_t addr, const uint8_t *buf, uint32_t len)
 /* ---- 压实 ---- */
 typedef struct {
     uint32_t dst;          /* 目标扇区内的绝对写地址 */
+    uint32_t limit;        /* 目标扇区末尾（不含），越界即放弃压实 */
     upg_store_type_t skip;       /* 本次要覆盖的类型 */
     bool     ok;
 } compact_ctx_t;
@@ -242,8 +243,20 @@ static void compact_visit(uint32_t rec_addr, const upg_rec_hdr_t *h, void *ctx)
     uint32_t done = 0u;
     uint32_t src = rec_addr;
 
+    if (!c->ok) {
+        return;
+    }
     if (c->skip != UPG_ST_NONE && (uint8_t)c->skip == h->type) {
         return;                    /* 同类型旧记录不再搬运 */
+    }
+    /* 越界保护：历史上可能残留较多记录，盲写会穿透到下一个扇区。
+     * 目标是 B 份时，写穿正好落到 AUTHKEY 扇区，会毁掉认证密钥。 */
+    if (c->dst + UPG_ALIGN4(total) > c->limit) {
+        co_printf("[UPG ] compact overflow, need %u left %u\r\n",
+                  (unsigned)UPG_ALIGN4(total),
+                  (unsigned)(c->limit - c->dst));
+        c->ok = false;
+        return;
     }
     while (done < total) {
         uint32_t n = total - done;
@@ -282,6 +295,7 @@ bool upg_store_begin(upg_store_wr_t *w, upg_store_type_t type, uint16_t len, uin
 
     /* 压实：把生效份里其它类型的记录搬到目标份，保证新份自洽 */
     c.dst = sec_base(dst) + UPG_SEC_HDR_LEN;
+    c.limit = sec_base(dst) + UPG_STORE_SEC_SIZE;
     c.skip = type;
     c.ok = true;
     if (act != 0xFFu) {
@@ -289,6 +303,14 @@ bool upg_store_begin(upg_store_wr_t *w, upg_store_type_t type, uint16_t len, uin
     }
     if (!c.ok) {
         co_printf("[UPG ] store compact fail\r\n");
+        (void)Qflash_Erase_Sector(sec_base(dst));
+        return false;
+    }
+    /* 新记录自身也必须落在本扇区内 */
+    if (c.dst + UPG_REC_HDR_LEN + (uint32_t)len + UPG_REC_CRC_LEN > c.limit) {
+        co_printf("[UPG ] store no room: need %u left %u\r\n",
+                  (unsigned)(UPG_REC_HDR_LEN + (uint32_t)len + UPG_REC_CRC_LEN),
+                  (unsigned)(c.limit - c.dst));
         (void)Qflash_Erase_Sector(sec_base(dst));
         return false;
     }
@@ -318,12 +340,34 @@ bool upg_store_begin(upg_store_wr_t *w, upg_store_type_t type, uint16_t len, uin
 
 bool upg_store_write(upg_store_wr_t *w, const uint8_t *data, uint16_t len)
 {
+    uint8_t chk[64];
+
     if (w == NULL || w->busy == 0u || data == NULL
         || (uint32_t)w->written + len > w->total) {
         return false;
     }
     if (!flash_write_span(w->pay_addr + w->written, data, len)) {
         return false;
+    }
+    /* 写后回读比对：Flash 写失败（供电跌落/磨损）要在这里就暴露，
+     * 而不是等整份传完才报 CRC 不符。按 64 字节分段比。 */
+    {
+        uint16_t done = 0u;
+
+        while (done < len) {
+            uint16_t n = (uint16_t)(len - done);
+
+            if (n > sizeof(chk)) {
+                n = (uint16_t)sizeof(chk);
+            }
+            if (!flash_read_span(w->pay_addr + w->written + done, chk, n)
+                || memcmp(chk, data + done, n) != 0) {
+                co_printf("[UPG ] store verify fail @%u\r\n",
+                          (unsigned)(w->written + done));
+                return false;
+            }
+            done = (uint16_t)(done + n);
+        }
     }
     w->written = (uint16_t)(w->written + len);
     return true;

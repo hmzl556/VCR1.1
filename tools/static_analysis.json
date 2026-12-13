@@ -1,6 +1,6 @@
 {
   "tool": "Cppcheck 2.10",
-  "translation_unit_count": 85,
+  "translation_unit_count": 86,
   "translation_units": [
     "bleuart/prj/system_br1601x.c",
     "bleuart/freertos/tasks.c",
@@ -11,6 +11,7 @@
     "bleuart/freertos/app_port.c",
     "bsp/common/src/co_printf.c",
     "bleuart/src/app_keyscan.c",
+    "bleuart/src/app_keyscan_map.c",
     "bleuart/src/task_keyscan.c",
     "bleuart/src/task_voice.c",
     "bleuart/src/task_ble.c",

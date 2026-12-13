@@ -7,6 +7,8 @@ a=s.index('int USART1_CAT1_SetBaudrate(');b=s.index('void USART1_CAT1_RxFlush',a
 mock=r"""#include <stdint.h>
 #include <assert.h>
 #include <stdio.h>
+#define CAT1_MODEM_BAUD 230400u
+#define CAT1_MODEM_BAUD_FALLBACK 115200u
 typedef struct{uint32_t BaudRate,WordLength,StopBits,Parity,HardwareFlowControl,Mode;}USART_InitType;
 #define USART1 1
 #define USART1_RX_DMA_CH 2
@@ -47,8 +49,10 @@ int main(void){
  assert(!USART1_CAT1_SetBaudrate(9600)&&changes==1&&!mask&&dma_on&&rx_on&&ndtr==4096);
  assert(!USART1_CAT1_RX_HEAD&&!USART1_CAT1_RX_TAIL&&!s_dma_last_head&&s_uart_baud==9600);
  mask=1;assert(!USART1_CAT1_SetBaudrate(115200)&&mask==1&&changes==2&&dma_on&&rx_on);
- s_rx_dma_ready=0;assert(USART1_CAT1_SetBaudrate(9600)==-1&&changes==2&&mask==1);
- puts("baud driver: invalid/same rate, 8N1, RX DMA_CH2 only, ring reset, DMA restored and nested IRQ mask preserved PASS");return 0;
+ assert(!USART1_CAT1_SetBaudrate(CAT1_MODEM_BAUD)&&changes==3&&dma_on&&rx_on);
+ assert(!USART1_CAT1_SetBaudrate(CAT1_MODEM_BAUD)&&changes==3);
+ s_rx_dma_ready=0;assert(USART1_CAT1_SetBaudrate(9600)==-1&&changes==3&&mask==1);
+ puts("baud driver: invalid/same rate, 8N1, RX DMA_CH2 only, ring reset, DMA restored, fast rate accepted, nested IRQ mask preserved PASS");return 0;
 }
 """
 with tempfile.TemporaryDirectory(prefix='vcr_baud_driver_') as d:

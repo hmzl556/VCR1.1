@@ -31,8 +31,9 @@ LR_IROM1 0x01004000 0x00037000    {    ; APP1 @ 0x01004000, 220KB
    br_sleep.o (+RO +RW)
   }
   ; Main/ISR stack remains 1KB, fixed above the 32-byte crash record.
-  ; No heap or BLE-task stack reduction is needed for the new sleep routines.
-  MCU_STACK 0x2000BC00 0x00000400 {
+  ; UNINIT 必须加：否则 __main 的 scatter 表会用 __scatterload_zeroinit
+  ; 把整块清零，Reset_Handler 写的 0xA5 水位标记会被抹掉、水位永远读 0。
+  MCU_STACK 0x2000BC00 UNINIT 0x00000400 {
     startup_br1601x.o (STACK)
   }
 

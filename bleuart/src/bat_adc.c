@@ -15,19 +15,20 @@
 #define BAT_DIV_NUM           2470U
 #define BAT_DIV_DEN           470U
 
-/* 线性映射：3.45V=0%，4.1V=100%
- * 上限取 4100mV：充电截止 4.2V 只在满电静置后短暂出现，按 4.1V 归一可让
+/* 线性映射：3.45V=0%，4.15V=100%
+ * 上限取 4150mV：充电截止 4.2V 只在满电静置后短暂出现，按 4.15V 归一可让
  * 常用区间的显示百分比更接近实际剩余容量。
  * 下限取 3450mV 而不是 3300mV：MCU 由 XC6201（压差 0.16V）供 3.3V，
  * 输入低于约 3.46V 时 LDO 失稳压，3.3V 以下没有可用容量。 */
 #define BAT_MV_EMPTY          3450U
-#define BAT_MV_FULL           4100U
+#define BAT_MV_FULL           4150U
 #define BAT_MV_SPAN           (BAT_MV_FULL - BAT_MV_EMPTY)
 
 /* 低电告警阈值（见 docs/低电量提示-实现与待测记录.md）
- * 3580mV ≈ 锂电剩 20%，与客户 2×AAA 在 2.4V 告警的意图等效。 */
-#define BAT_MV_LOW            3580U
-/* 由上面电压换算出的百分比阈值（3.45~4.10V 线性） */
+ * 实际判定用百分比 BAT_LEVEL_LOW_PCT=20，3.45~4.15V 线性下对应 3590mV。
+ * 下面这个电压值仅作参照，代码里未使用。 */
+#define BAT_MV_LOW            3590U
+/* 由上面电压换算出的百分比阈值（3.45~4.15V 线性） */
 #define BAT_LEVEL_LOW_PCT     20U
 
 #define BAT_SAMPLE_COUNT      8U          /* 连续采样次数，用于平均抑噪 */
@@ -139,7 +140,7 @@ uint8_t bat_get_level_percent(void)
 }
 
 /* 低电判定：直接用缓存百分比，避免为了省电再触一次 ADC。
- * 3.45~4.10V 线性映射下 20% 对应 3580mV、0% 对应 3450mV。
+ * 3.45~4.15V 线性映射下 20% 对应 3590mV、0% 对应 3450mV。
  * 首次采样完成前返回 0，避免开机把未知电量误报成低电。 */
 uint8_t bat_is_low(void)
 {

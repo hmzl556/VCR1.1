@@ -3,6 +3,17 @@
 #include "gmem.h"
 #include "br_timer.h"
 
+/* 这四个是链接符号，不是普通变量：
+ *   Stack_Mem     MCU_STACK 区起点（startup 里 `Stack_Mem SPACE Stack_Size`，1KB）
+ *   __initial_sp  MCU_STACK 区末尾（初始 SP）
+ *   __heap_base/__heap_limit  C 堆起止
+ * 前两个声明成**数组**而不是标量：Stack_Mem 实际是 1KB 的 SPACE，
+ * 声明成 uint32_t 会让静态分析按「单个 4 字节对象」判后面 base[i] 越界。 */
+extern uint32_t Stack_Mem[];
+extern uint32_t __initial_sp[];
+extern uint32_t __heap_base;
+extern uint32_t __heap_limit;
+
 gatt_chr_t dtss_chr;
 peer_t dtss_peer;
 
@@ -22,9 +33,17 @@ uint32_t app_now_ms(void)
 	return sdk_timer_get_current_ms();
 }
 
-/* SRAM 保留区（见 startup_br1601x.s / ble_dtss.sct）：
- * [0]=magic [1]=reason [2]=pc 由 HardFault 使用，以下 2 个字归本诊断。 */
-#define RST_DIAG_UPTIME_ADDR   0x2000BBECu
+/* SRAM 保留区（见 startup_br1601x.s / ble_dtss.sct）32 字节，布局：
+ *   [0] 0x2000BBE0 = HardFault magic
+ *   [1] 0x2000BBE4 = HardFault CFSR
+ *   [2] 0x2000BBE8 = HardFault 故障 PC
+ *   [3] 0x2000BBEC = HardFault 故障 LR
+ *   [4] 0x2000BBF0 = HardFault 异常帧 SP
+ *   [5] 0x2000BBF4 = RC-HS1 握手失败标记（RST_DIAG_HS_ADDR）
+ *   [6] 0x2000BBF8 = 复位前运行时长
+ *   [7] 0x2000BBFC = 运行时长 magic
+ */
+#define RST_DIAG_UPTIME_ADDR   0x2000BBF8u
 #define RST_DIAG_UPTIME_MAGIC  0x55505449u   /* "UPTI" */
 
 void rst_diag_save_uptime(void)
@@ -49,4 +68,52 @@ int rst_diag_take_uptime(uint32_t *out_ms)
 	p[1] = 0u;
 	p[0] = 0u;
 	return rc;
+}
+
+/* 栈水位：Reset_Handler 把整块 MCU_STACK 预填充成 0xA5A5A5A5，
+ * 这里从栈底向上找第一个被改写的字，栈顶到该处的距离即峰值栈深。 */
+#define STACK_FILL_PATTERN  0xA5A5A5A5u
+
+uint32_t stack_region_bytes(void)
+{
+	return (uint32_t)((uintptr_t)__initial_sp - (uintptr_t)Stack_Mem);
+}
+
+uint32_t stack_peak_used(void)
+{
+	const volatile uint32_t *base = (const volatile uint32_t *)Stack_Mem;
+	uint32_t total = stack_region_bytes();
+	uint32_t words = total / 4u;
+	uint32_t i;
+
+	if (words == 0u) {
+		return 0u;
+	}
+	for (i = 0u; i < words; ++i) {
+		if (base[i] != STACK_FILL_PATTERN) {
+			break;
+		}
+	}
+	/* i == words：整块仍是填充值 —— 复位路径没做预填充（例如调试器直接跳转），
+	 *           报 0 表示"无有效水位"，避免报出假的 0 使用量。
+	 * i == 0：栈底已被写坏，这正是「1KB 全部用满」的情形，必须返回 total；
+	 *         不能像以前那样把 base[0] 被覆盖当成"无效"而返回 0，
+	 *         否则最想抓的栈溢出反而显示成"没数据"。 */
+	if (i == words) {
+		return 0u;
+	}
+	return total - i * 4u;
+}
+
+uint8_t stack_addr_inside(uint32_t addr)
+{
+	uint32_t base = (uint32_t)(uintptr_t)Stack_Mem;
+	uint32_t top = (uint32_t)(uintptr_t)__initial_sp;
+
+	return (uint8_t)((addr >= base && addr < top) ? 1u : 0u);
+}
+
+uint32_t heap_total_bytes(void)
+{
+	return (uint32_t)((uintptr_t)&__heap_limit - (uintptr_t)&__heap_base);
 }

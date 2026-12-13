@@ -146,6 +146,32 @@ static StaticTask_t s_ble_tcb;			// BLE 任务控制块
 #define BLE_TASK_STACK_WORDS 768u
 static StackType_t s_ble_stack[BLE_TASK_STACK_WORDS];
 
+/* BLE 任务栈水位：建任务前整块填 0xA5，运行期从栈底向上找第一个被改写的
+ * 字即可得峰值栈深。portSTACK_FILL_BYTE 也是 0xA5，两者不冲突。 */
+#define STACK_FILL_PATTERN  0xA5A5A5A5u
+
+uint32_t ble_task_stack_bytes(void)
+{
+	return (uint32_t)sizeof(s_ble_stack);
+}
+
+uint32_t ble_task_stack_peak_used(void)
+{
+	const volatile uint32_t *base = (const volatile uint32_t *)s_ble_stack;
+	uint32_t words = (uint32_t)(sizeof(s_ble_stack) / sizeof(s_ble_stack[0]));
+	uint32_t i;
+
+	if (words == 0u || base[0] != STACK_FILL_PATTERN) {
+		return 0u;                      /* 未做预填充，水位无效 */
+	}
+	for (i = 0u; i < words; ++i) {
+		if (base[i] != STACK_FILL_PATTERN) {
+			break;
+		}
+	}
+	return (uint32_t)(sizeof(s_ble_stack) - i * sizeof(s_ble_stack[0]));
+}
+
 // 主函数，程序入口点
 int main(void)
 {
@@ -198,14 +224,36 @@ int main(void)
 		}
 
 		/* HardFault_Handler 写在 SRAM 保留区（见 startup_br1601x.s）：
-		 *   [0]=0xDEADBEEF magic  [1]=reason  [2]=故障 PC */
+		 *   [0]=magic [1]=CFSR [2]=故障PC [3]=故障LR [4]=异常帧SP */
 		{
 			volatile uint32_t *crash = (volatile uint32_t *)0x2000BBE0u;
 			uint32_t magic = crash[0];
 
 			if (magic == 0xDEADBEEFu) {
-				co_printf("[RST ] HARDFAULT reason=%u pc=0x%08X\r\n",
-				          (unsigned)crash[1], (unsigned)crash[2]);
+				uint32_t cfsr = crash[1];
+
+				co_printf("[RST ] HARDFAULT cfsr=0x%08X pc=0x%08X lr=0x%08X sp=0x%08X\r\n",
+				          (unsigned)cfsr, (unsigned)crash[2],
+				          (unsigned)crash[3], (unsigned)crash[4]);
+				co_printf("[RST ] fault flags:%s%s%s%s%s%s%s%s%s%s\r\n",
+				          (cfsr & (1UL << 0))  ? " IACCVIOL"  : "",   /* 取指访问违例  */
+				          (cfsr & (1UL << 1))  ? " DACCVIOL"  : "",   /* 取数访问违例  */
+				          (cfsr & (1UL << 3))  ? " MUNSTKERR" : "",   /* 异常返回出栈失败 */
+				          (cfsr & (1UL << 4))  ? " MSTKERR"   : "",   /* 异常进入压栈失败 */
+				          (cfsr & (1UL << 8))  ? " IBUSERR"   : "",   /* 取指总线错误  */
+				          (cfsr & (1UL << 9))  ? " PRECISERR" : "",   /* 取数总线错误（精确地址） */
+				          (cfsr & (1UL << 10)) ? " IMPRECISERR": "",  /* 取数总线错误（写缓冲延迟） */
+				          (cfsr & (1UL << 16)) ? " UNDEFINSTR" : "",  /* 未定义指令    */
+				          (cfsr & (1UL << 17)) ? " INVSTATE"   : "",  /* Thumb 状态非法（跳到奇地址） */
+				          (cfsr & (1UL << 24)) ? " UNALIGNED"  : ""); /* 非对齐访问    */
+				/* 注意：这里**不能**打 stack peak。Reset_Handler 刚把栈重新预填充过，
+				 * 此刻读到的是"本次启动"的水位，而崩溃发生在**上一次启动**，两者无关。
+				 * 运行期栈峰值看 [MEM ] 那条周期报告。 */
+				/* 栈内 PC 且栈水位接近上限 ⇒ 栈溢出；IACCVIOL/IBUSERR 指到数据区
+				 * ⇒ 函数指针野跳。两条线索配合 CFSR 才能定向。 */
+				if (stack_addr_inside(crash[2]) != 0u) {
+					co_printf("[RST ] pc is inside MCU_STACK -> 栈被踩坏或函数指针野跳\r\n");
+				}
 			}
 			/* 无论是否命中都清掉，避免下次上电误报上一次的现场 */
 			crash[0] = 0u;
@@ -244,8 +292,8 @@ int main(void)
 	combo_key_init();			// 初始化组合键管理器
 	heartbeat_init();			// 初始化服务器心跳定时器
 
-	(void)xTaskCreateStatic(task_ble_entry, "ble", BLE_TASK_STACK_WORDS, NULL, 3, s_ble_stack, &s_ble_tcb);
-	vTaskStartScheduler();		// 启动 FreeRTOS 调度器
+	memset(s_ble_stack, 0xA5, sizeof(s_ble_stack));   /* 栈水位基线 */
+	(void)xTaskCreateStatic(task_ble_entry, "ble", BLE_TASK_STACK_WORDS, NULL, 3, s_ble_stack, &s_ble_tcb);	vTaskStartScheduler();		// 启动 FreeRTOS 调度器
 
 	for (;;) {
 	}

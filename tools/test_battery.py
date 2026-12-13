@@ -73,13 +73,13 @@ int main(void){
  for(i=0;i<9;i++)sample[i]=701;tick(20);
  assert(s_bat_valid&&s_bat_ema_q8==bat_mv_to_q8((701U*2470U)/470U));
  /* Q8 EMA follows a small persistent change that integer EMA lost.
-  * 映射改为 3450~4100mV（XC6201 压差下限为 0%），50% 对应 3775mV。 */
- reset();bat_publish(3775,0);assert(bat_get_cached_level()==50);
+  * 映射改为 3450~4150mV（XC6201 压差下限为 0%），50% 对应 3800mV。 */
+ reset();bat_publish(3800,0);assert(bat_get_cached_level()==50);
  for(i=1;i<=160;i++)bat_publish(3730,i*60000U);
- assert(bat_get_cached_level()>=43&&bat_get_cached_level()<=44&&s_bat_ema_q8<44U*BAT_Q);
- reset();bat_publish(3775,0);for(i=1;i<=160;i++)bat_publish(3767,i*60000U);
+ assert(bat_get_cached_level()>=39&&bat_get_cached_level()<=40&&s_bat_ema_q8<41U*BAT_Q);
+ reset();bat_publish(3800,0);for(i=1;i<=160;i++)bat_publish(3790,i*60000U);
  assert(s_bat_ema_q8<50U*BAT_Q&&bat_get_cached_level()==50); /* intentional 2% hysteresis */
- reset();bat_publish(3775,0);bat_publish(3730,30U*60000U);
+ reset();bat_publish(3800,0);bat_publish(3730,30U*60000U);
  assert(bat_get_cached_level()<50); /* elapsed-time catch-up, not read-count based */
  for(i=31;i<=200;i++)bat_publish(3300,i*60000U);assert(bat_get_cached_level()==0);
  for(i=201;i<=400;i++)bat_publish(4200,i*60000U);assert(bat_get_cached_level()==100);

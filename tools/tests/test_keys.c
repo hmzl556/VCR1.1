@@ -1,7 +1,8 @@
 #include "mock_app.h"
 #include "task_keyscan.c"
 #define OTA_DL_IDLE 0
-#define OTA_LED_BLINK_PERIOD_MS 100U
+#define OTA_LED_ON_MS 1000U
+#define OTA_LED_OFF_MS 300U
 static unsigned s_dl_phase=2,s_led_blink_active,s_dl_led_on;
 static uint32_t s_dl_led_last_ms;
 static uint32_t udp_ota_now_ms(void){return now_ms;}
@@ -141,21 +142,54 @@ int main(void){unsigned i;
  s_ir_learn_mode=IR_LEARN_MODE_WAIT_KEY;s_ir_learn_mode_ts_ms=50040;led1=0;
  scan(50040,0,0);assert(led1==1);s_ir_learn_mode=IR_LEARN_MODE_OFF;
  scan(50050,0,0);assert(!led1);
- /* During OTA, no-key cleanup, press/release and learning cancellation must
-  * not shorten real OTA on/off phases. Re-run keyscan after every blink tick. */
- ota_busy=1;led1=0;led2=1;s_dl_phase=2;s_dl_led_on=0;s_dl_led_last_ms=60000;
- for(i=0;i<600;i++){
+ /* During OTA the blue LED blinks slowly (on 1s / off 300ms) and keyscan must
+  * not disturb it: no-key cleanup, press/release and learning cancellation are
+  * all suppressed while the session is busy. */
+ ota_busy=1;led1=0;led2=1;s_dl_phase=2;s_dl_led_on=1;s_dl_led_last_ms=60000;
+ for(i=0;i<1400;i++){
   unsigned mask=(i>=250&&i<280)?(1u<<3):0;
-  unsigned expected=(i/100)%2;
+  unsigned expected=((i%1300)<1000)?1u:0u;
   scan(60000+i,mask,i==250?4:0);udp_ota_download_led_poll();
-  assert(led1==expected);
-  scan(60000+i,mask,0);assert(led1==expected);
+  assert(led2==expected&&led1==0);
+  scan(60000+i,mask,0);assert(led2==expected&&led1==0);
  }
- /* Direct ordinary on/off requests are suppressed equally while OTA owns red. */
+ /* Direct ordinary on/off requests are suppressed on both colours while OTA owns them. */
  led1=0;led2=1;task_keyscan_red_led(true);assert(!led1&&led2==1);
  led1=1;task_keyscan_red_led(false);assert(led1);
+ led2=1;task_keyscan_blue_led(false);assert(led2==1);
+ led2=0;task_keyscan_blue_led(true);assert(led2==0);
  ota_busy=0;task_keyscan_red_led(false);assert(!led1);
  task_keyscan_red_led(true);assert(led1);scan(60700,0,0);assert(!led1);
+ /* Key-download failure code: RED LED blinks N times (250ms on/off), holds LED1
+  * against ordinary writes while counting, then stays quiet for a settle window
+  * so the key-confirmation lamp cannot smear the count. Blue is forced off too:
+  * two lamps blinking together make the count unreadable on site. */
+ ota_busy=0;upg_busy_mock=0;led1=0;led2=0;
+ task_keyscan_show_upg_error(5);assert(task_keyscan_upg_err_active());
+ led1=1;task_keyscan_red_led(false);assert(led1==1);   /* counting owns the LED */
+ {unsigned k,pulses=0,prev=0;
+  for(k=0;k<12;k++){now_ms=70000u+k*250u;upg_err_blink_poll(now_ms);
+   if(!prev&&led1)++pulses;prev=led1;}
+  assert(pulses==5&&!led1&&task_keyscan_upg_err_active());}
+ /* Settle window keeps other writers away, then it releases. */
+ assert(task_keyscan_upg_err_active());
+ now_ms+=UPG_ERR_LED_HOLD_MS;assert(!task_keyscan_upg_err_active());
+ led1=0;task_keyscan_red_led(true);assert(led1==1);
+ /* Blue is taken as well: a lit blue lamp next to the red count makes it unreadable. */
+ led2=1;task_keyscan_show_upg_error(3);task_keyscan_blue_led(true);assert(led2==0);
+ task_keyscan_blue_led(false);assert(led2==0);
+ task_keyscan_show_upg_error(0);
+ /* Code cleared -> blue works again. */
+ task_keyscan_blue_led(true);assert(led2==1);led2=0;
+ /* A new download start cancels any pending/active code. */
+ task_keyscan_show_upg_error(9);assert(task_keyscan_upg_err_active());
+ task_keyscan_show_upg_error(0);assert(!task_keyscan_upg_err_active()&&!led1);
+ /* While the UPG session is still open the blink must wait (no LED fight). */
+ upg_busy_mock=1;task_keyscan_show_upg_error(3);led1=0;
+ now_ms+=1000u;upg_err_blink_poll(now_ms);assert(!led1&&task_keyscan_upg_err_active());
+ upg_busy_mock=0;now_ms+=250u;upg_err_blink_poll(now_ms);assert(!led1); /* 首个半周期是暗 */
+ now_ms+=250u;upg_err_blink_poll(now_ms);assert(led1);
+ task_keyscan_show_upg_error(0);assert(!led1);
  /* MENU hold: short/early release never checks; preserve HID and repeat gate. */
  key_state=KEY_STATE_IDLE;key_active=0;factory_rst_state=FACTORY_RST_IDLE;
  s_ir_learn_mode=IR_LEARN_MODE_OFF;combo_idle=true;ota_busy=0;connected=true;
@@ -196,9 +230,10 @@ int main(void){unsigned i;
  for(i=1;i<=7;i++)scan(122020+150*i,1u<<18,0);
  assert(!s_menu_blue_active&&led2==1);
  scan(123080,0,0);scan(123110,0,0);assert(!led2);
- /* OTA and special modes preempt feedback rather than being overwritten. */
+ /* OTA and special modes preempt feedback rather than being overwritten.
+  * OTA owns blue now, so the MENU pulse stops but blue keeps its OTA level. */
  s_menu_blue_active=true;s_menu_blue_phase=1;s_menu_blue_ts=124000;ota_busy=1;led1=1;led2=1;
- scan(124000,0,0);assert(!s_menu_blue_active&&!led2&&led1==1);ota_busy=0;
+ scan(124000,0,0);assert(!s_menu_blue_active&&led2==1&&led1==1);ota_busy=0;
  s_menu_blue_active=true;s_menu_blue_phase=1;combo_idle=false;led2=1;
  scan(124010,(1u<<7)|(1u<<8),0);assert(!s_menu_blue_active&&led2==1);
  combo_idle=true;scan(124020,0,0);
@@ -418,4 +453,4 @@ int main(void){unsigned i;
   assert(pm_value==PM_STATE_SLEEP&&led1==0);
   bat_low_mock=0;vendor_lowbat_ok=1u;
  }
- puts("keys: POWER learning, held-entry suppression, silk-number key routing, feedback/save failure, OTA cancel/100ms LED ownership, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection, low-battery warn BLE/IR + 3 blinks + sleep PASS");return 0;}
+ puts("keys: POWER learning, held-entry suppression, silk-number key routing, feedback/save failure, OTA cancel/blue 1s-on-300ms-off LED ownership, UPG fail-code red blink with settle window and session deferral, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection, low-battery warn BLE/IR + 3 blinks + sleep PASS");return 0;}

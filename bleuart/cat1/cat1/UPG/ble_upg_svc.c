@@ -28,6 +28,9 @@ static const uint8_t k_chr_uuid[16] = {
 static gatt_svc_t s_svc;
 static gatt_chr_t s_chr;
 
+/* 回执发不出去时只打一条，避免刷屏；发成功后重新武装 */
+static uint8_t s_notify_fail_logged;
+
 /* ATT 层订阅状态：其生命周期长于键值下载会话，因此不能放在借来的会话工作区，
  * 否则会话重建时被清零，之后所有通知都会被误判为"未订阅"而发不出去。 */
 static uint8_t s_cccd_on;
@@ -131,14 +134,33 @@ int ble_upg_svc_init(void)
 bool ble_upg_notify(const uint8_t *buf, uint16_t len)
 {
     peer_t peer = ble_gap_get_peer();
+    int rc;
 
     if (buf == NULL || len == 0u || peer == NULL || s_cccd_on == 0u) {
+        /* 回执静默丢弃会让主机无限等回执（表现为下载卡在某个百分比）。
+         * 这里至少留一条日志，现场据此判断「固件没发」还是「空口丢了」。 */
+        if (s_notify_fail_logged == 0u) {
+            s_notify_fail_logged = 1u;
+            co_printf("[UPG ] notify dropped: peer=%u cccd=%u len=%u\r\n",
+                      (unsigned)((peer != NULL) ? 1u : 0u),
+                      (unsigned)s_cccd_on, (unsigned)len);
+        }
         return false;
     }
-    return (gatts_chr_val_notif(peer, s_chr, (uint8_t *)buf, len) == GATT_OK);
+    rc = gatts_chr_val_notif(peer, s_chr, (uint8_t *)buf, len);
+    if (rc != GATT_OK) {
+        if (s_notify_fail_logged == 0u) {
+            s_notify_fail_logged = 1u;
+            co_printf("[UPG ] notify fail rc=%d len=%u\r\n", rc, (unsigned)len);
+        }
+        return false;
+    }
+    s_notify_fail_logged = 0u;
+    return true;
 }
 
 void ble_upg_on_link_lost(void)
 {
     s_cccd_on = 0u;
+    s_notify_fail_logged = 0u;
 }

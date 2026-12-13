@@ -6,6 +6,7 @@
  * 任务侧只推进读指针。ADC 语音占用 DMA_CH1，本模块固定 DMA_CH2。
  */
 #include "cat1_usart1.h"
+#include "cat1_udp_config.h"   /* CAT1_MODEM_BAUD / CAT1_MODEM_BAUD_FALLBACK */
 #include "usart.h"
 #include "dma.h"
 #include "rcc.h"
@@ -21,7 +22,7 @@
 #define USART1_CFG_TX_AF         GPIO_AF3_USART1
 #define USART1_CFG_RX_AF         GPIO_AF3_USART1
 
-#define USART1_CAT1_BAUDRATE     115200u
+#define USART1_CAT1_BAUDRATE     CAT1_MODEM_BAUD
 
 /** ADC 语音用 CH1；USART1 RX 固定 CH2，避免互相 DeInit */
 #define USART1_RX_DMA_CH         DMA_CH2
@@ -177,7 +178,8 @@ int USART1_CAT1_SetBaudrate(uint32_t baud)
 {
     USART_InitType us;
     uint32_t irq_mask;
-    if ((baud != 9600U && baud != 115200U) || !s_rx_dma_ready) return -1;
+    if ((baud != 9600U && baud != CAT1_MODEM_BAUD
+         && baud != CAT1_MODEM_BAUD_FALLBACK) || !s_rx_dma_ready) return -1;
     if (baud == s_uart_baud) return 0;
     irq_mask = __get_PRIMASK();
     __disable_irq();

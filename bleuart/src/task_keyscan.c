@@ -29,12 +29,116 @@
 #include "flash_layout.h"   /* CTRL_TARGET_* — APP 下发的控制目标 */
 #include "bat_adc.h"        /* bat_is_low — 低电告警判定 */
 
+/* ====== 键值下载失败码闪灯 ======
+ * 客户现场接不到调试串口，下载失败后只能用灯告诉操作者失败原因。
+ * 红灯（LED1）闪 N 下（N = UPG_ERR_* 的值），码表见 upg_proto.h。
+ * 用红灯而不是蓝灯：蓝灯已被配对指示占用，两者会抢同一个灯、报码数不清。
+ * 会话还在进行时先挂起，等 upg_session_end() 之后才开始闪，
+ * 新一轮写入开始（task_keyscan_show_upg_error(0)）会取消。 */
+#define UPG_ERR_BLINK_HALF_MS   250U
+/* 闪完后静默一段再让普通按键灯接管，否则灯一直在闪，操作者数不清 */
+#define UPG_ERR_LED_HOLD_MS    1500U
+
+static uint8_t  s_upg_err_pending;     /* 待闪的错误码；0=无 */
+static uint8_t  s_upg_err_left;        /* 剩余半周期数，0=未在闪 */
+static uint32_t s_upg_err_ms;
+static uint32_t s_upg_err_done_ms;     /* 闪完的时刻；0=没有待静默的报码 */
+
+/** @brief 直接写 LED1；只给闪灯状态机内部用，绕开下面的独占判断 */
+static void red_led_raw(bool on)
+{
+    if (on) SETLED1; else CLRLED1;
+}
+
 /* OTA owns LED1 red for the whole session, including pause/retry.
- * Preserve key handling; only suppress this module's ordinary LED writes. */
+ * Preserve key handling; only suppress this module's ordinary LED writes.
+ * 键值下载失败码闪灯同样独占 LED1（含静默期），否则按键确认灯会把报码打乱。 */
 static void task_keyscan_red_led(bool on)
 {
     if (udp_ota_session_busy() != 0U) return;
-    if (on) SETLED1; else CLRLED1;
+    if (task_keyscan_upg_err_active() != 0u) return;
+    red_led_raw(on);
+}
+
+/* OTA 升级指示已改用蓝灯慢闪，整个会话独占 LED2；
+ * 本模块的按键确认、低电告警、MENU 检查都必须让路，否则会把慢闪打乱。
+ * 失败码红灯闪烁期间（含静默期）蓝灯必须全灭，否则两灯一起闪，现场数不清次数。 */
+static void task_keyscan_blue_led(bool on)
+{
+    if (udp_ota_session_busy() != 0U) return;
+    if (task_keyscan_upg_err_active() != 0u) {
+        CLRLED2;                 /* 不论 on/off 都强制灭，避免残留亮态 */
+        return;
+    }
+    if (on) SETLED2; else CLRLED2;
+}
+
+/**
+ * @brief  由 upg_proto 调用：记录/取消失败码
+ * @param  code  UPG_ERR_*；0 表示取消（新一轮下载开始或正常完成）
+ */
+void task_keyscan_show_upg_error(uint8_t code)
+{
+    if (code == 0u) {
+        s_upg_err_pending = 0u;
+        s_upg_err_left = 0u;
+        s_upg_err_done_ms = 0u;
+        red_led_raw(false);   /* 取消时立刻熄灯，别把上一轮的亮态留着 */
+        return;
+    }
+    s_upg_err_pending = code;
+    s_upg_err_left = 0u;
+    s_upg_err_done_ms = 0u;
+}
+
+/**
+ * @brief  失败码闪灯是否占用 LED1
+ * @note   闪灯期间和闪完后的静默期内，普通按键确认灯必须让路，
+ *         否则现场数不清闪了几下。
+ */
+uint8_t task_keyscan_upg_err_active(void)
+{
+    if (s_upg_err_pending != 0u || s_upg_err_left != 0u) {
+        return 1u;
+    }
+    if (s_upg_err_done_ms != 0u
+        && (uint32_t)(app_now_ms() - s_upg_err_done_ms) < UPG_ERR_LED_HOLD_MS) {
+        return 1u;
+    }
+    return 0u;
+}
+
+/** @brief 主循环调用：非阻塞闪灯，结束后自动熄灭 */
+static void upg_err_blink_poll(uint32_t now_ms)
+{
+    if (s_upg_err_pending != 0u) {
+        /* 会话尚未收尾时不要动灯，避免与下载状态指示抢 */
+        if (upg_session_busy() || udp_ota_session_busy()) {
+            return;
+        }
+        s_upg_err_left = (uint8_t)(s_upg_err_pending * 2u);
+        s_upg_err_ms = now_ms;
+        s_upg_err_pending = 0u;
+        co_printf("[UPG ] fail code %u, red LED blinks %u times\r\n",
+                  (unsigned)(s_upg_err_left / 2u), (unsigned)(s_upg_err_left / 2u));
+    }
+    if (s_upg_err_left == 0u) {
+        return;
+    }
+    if ((uint32_t)(now_ms - s_upg_err_ms) >= UPG_ERR_BLINK_HALF_MS) {
+        s_upg_err_ms = now_ms;
+        --s_upg_err_left;
+        if (s_upg_err_left == 0u) {
+            red_led_raw(false);
+            s_upg_err_done_ms = now_ms;   /* 静默期内其它灯不要抢 */
+            return;
+        }
+    }
+    if ((s_upg_err_left & 1u) != 0u) {
+        red_led_raw(true);
+    } else {
+        red_led_raw(false);
+    }
 }
 
 volatile uint16_t key_receive = 0;
@@ -147,24 +251,24 @@ static void keyscan_led_key_press(void)
 {
     if (key_active == TASK_KEYSCAN_VOICE) {
         task_keyscan_red_led(false);
-        SETLED2;
+        task_keyscan_blue_led(true);
         return;
     }
     if (key_active == TASK_KEYSCAN_TV_POWER) {
-        CLRLED2;
+        task_keyscan_blue_led(false);
         task_keyscan_red_led(true);
         return;
     }
     if (ctrl_effective_mode() == CONTROL_MODE_TV) {
-        CLRLED2;
+        task_keyscan_blue_led(false);
         task_keyscan_red_led(true);
         return;
     }
     if (ble_gap_get_peer() != NULL) {
         task_keyscan_red_led(false);
-        SETLED2;
+        task_keyscan_blue_led(true);
     } else {
-        CLRLED2;
+        task_keyscan_blue_led(false);
         task_keyscan_red_led(true);
     }
 }
@@ -216,7 +320,7 @@ static void low_bat_start_warning(void)
     }
     s_low_bat_left = LOW_BAT_BLINK_HALVES;
     s_low_bat_blink_ms = app_now_ms();
-    CLRLED2;
+    task_keyscan_blue_led(false);
     task_keyscan_red_led(false);
     co_printf("[BAT  ] low battery warn via %s\r\n", via_ble ? "BLE(0xB0 kbd)" : "IR(0xC3)");
 }
@@ -236,7 +340,7 @@ static void low_bat_blink_poll(uint32_t now_ms)
         }
         --s_low_bat_left;
         if (s_low_bat_left == 0u) {
-            CLRLED2;
+            task_keyscan_blue_led(false);
             task_keyscan_red_led(false);
             co_printf("[BAT  ] low battery blink done, enter SLEEP\r\n");
             pm_state_transition(PM_STATE_SLEEP);
@@ -246,12 +350,12 @@ static void low_bat_blink_poll(uint32_t now_ms)
     /* 每轮按当前相位回写：KEY_STATE_IDLE 分支会清红灯 */
     if ((s_low_bat_left & 1u) != 0u) {
         if ((s_low_bat_flags & LOW_BAT_FLAG_BLINK_BLUE) != 0u) {
-            SETLED2;
+            task_keyscan_blue_led(true);
         } else {
             task_keyscan_red_led(true);
         }
     } else {
-        CLRLED2;
+        task_keyscan_blue_led(false);
         task_keyscan_red_led(false);
     }
 }
@@ -501,7 +605,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
                 factory_rst_led_ts_ms = now_ms;
                 factory_rst_led2_state = false;
                 pending_keys_released = false;
-                CLRLED2;
+                task_keyscan_blue_led(false);
                 co_printf("Factory reset: pending mode entered! LED2 fast flash.\r\n");
             }
             break;
@@ -513,12 +617,12 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
             {
                 factory_rst_led_ts_ms = now_ms;
                 factory_rst_led2_state = !factory_rst_led2_state;
-                if (factory_rst_led2_state) SETLED2; else CLRLED2;
+                if (factory_rst_led2_state) task_keyscan_blue_led(true); else task_keyscan_blue_led(false);
             }
 
             if ((now_ms - factory_rst_state_ts_ms) >= FACTORY_RST_PENDING_MS)
             {
-                CLRLED2;
+                task_keyscan_blue_led(false);
                 factory_rst_state = FACTORY_RST_CANCELLED;
                 factory_rst_state_ts_ms = now_ms;
                 co_printf("Factory reset: 10s timeout, cancelled.\r\n");
@@ -543,18 +647,19 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
                     {
                         /* OTA/键值下载会话期间不执行工厂复位清绑定/进休眠 */
                         if (udp_ota_session_busy() != 0u || upg_session_busy()) {
-                            CLRLED2;
+                            task_keyscan_blue_led(false);
                             factory_rst_state = FACTORY_RST_IDLE;
                             co_printf("Factory reset: ignored, session busy.\r\n");
                             break;
                         }
-                        CLRLED2;
+                        task_keyscan_blue_led(false);
                         factory_rst_state = FACTORY_RST_CONFIRMED;
                         factory_rst_state_ts_ms = now_ms;
-                        SETLED2;
-                        co_printf("Factory reset: KEY4 confirmed! Erasing bonding...\r\n");
+                        task_keyscan_blue_led(true);
+                        co_printf("Factory reset: %s confirmed! Erasing bonding...\r\n",
+                                  keyscan_key_name[TASK_KEYSCAN_OK]);
                         if (!ir_wave_store_clear()) {
-                            CLRLED2;
+                            task_keyscan_blue_led(false);
                             factory_rst_state = FACTORY_RST_CANCELLED;
                             co_printf("Factory reset: IR flash clear failed\r\n");
                             break;
@@ -569,7 +674,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
                     }
                     else
                     {
-                        CLRLED2;
+                        task_keyscan_blue_led(false);
                         factory_rst_state = FACTORY_RST_CANCELLED;
                         factory_rst_state_ts_ms = now_ms;
                         co_printf("Factory reset: key %d pressed, cancelled.\r\n", key_id);
@@ -582,7 +687,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
         case FACTORY_RST_CONFIRMED:
             if ((now_ms - factory_rst_state_ts_ms) >= FACTORY_RST_LED_ON_MS)
             {
-                CLRLED2;
+                task_keyscan_blue_led(false);
                 factory_rst_state = FACTORY_RST_IDLE;
                 /* OTA 会话期间工厂复位完成也不进 SLEEP */
                 if (udp_ota_session_busy() != 0u) {
@@ -844,7 +949,7 @@ static void task_keyscan_process_core(void)
          * 这里把普通按键的指示先清掉，避免与闪烁抢同一个灯。 */
         if (combo_was_idle && !combo_key_is_idle()) {
             task_keyscan_red_led(false);
-            CLRLED2;
+            task_keyscan_blue_led(false);
         }
 	}
 	// 简单组合键空闲时，工厂复位才工作
@@ -1071,7 +1176,7 @@ static void task_keyscan_process_core(void)
                 s_ir_key_routed = false;
                 task_keyscan_hid_send_release(key_active_is_consumer ? 1u : 0u);
 				s_ir_learn_mode_ts_ms = now_ms;
-				CLRLED2;
+				task_keyscan_blue_led(false);
 				task_keyscan_red_led(true);  /* LED 常亮 */
 				co_printf("[IR] learn mode entered\r\n");
 				/* 模拟电源键释放，避免 STB 认为按键一直按住 */
@@ -1103,7 +1208,7 @@ static void task_keyscan_process_core(void)
 				key_candidate = key_id;
 				key_state_ts_ms = now_ms;
 				key_state = KEY_STATE_DEBOUNCE;
-				CLRLED2;
+				task_keyscan_blue_led(false);
 				task_keyscan_red_led(false);
 				break;
 			}
@@ -1177,7 +1282,7 @@ static void task_keyscan_process_core(void)
 				} else {
 					task_keyscan_rc_notify(0x00u);
 				}
-				CLRLED2;	
+				task_keyscan_blue_led(false);	
 				task_keyscan_red_led(false);								// 清除 LED2（蓝） 状态为 OFF
 				/* 低电告警：按键已正常生效，释放后才提示并休眠。
 				 * OTA/键值下载会话期间不打断。 */
@@ -1209,11 +1314,11 @@ void task_keyscan_process(void)
     uint32_t now_ms;
     task_keyscan_process_core();
     low_bat_blink_poll(app_now_ms());
+    upg_err_blink_poll(app_now_ms());
     if (!s_menu_blue_active) return;
     if (udp_ota_session_busy() != 0u || factory_rst_state != FACTORY_RST_IDLE ||
         !combo_key_is_idle() || s_ir_learn_mode != IR_LEARN_MODE_OFF) {
         s_menu_blue_active = false;
-        if (udp_ota_session_busy() != 0u) CLRLED2;
         return;
     }
     now_ms = task_keyscan_get_now_ms();
@@ -1224,6 +1329,6 @@ void task_keyscan_process(void)
     if (s_menu_blue_phase >= 7u) {
         s_menu_blue_active = false;
         if (key_state == KEY_STATE_PRESSED && key_active != TASK_KEYSCAN_TV_POWER &&
-            ble_gap_get_peer() != NULL) SETLED2; else CLRLED2;
-    } else if ((s_menu_blue_phase & 1u) != 0u) SETLED2; else CLRLED2;
+            ble_gap_get_peer() != NULL) task_keyscan_blue_led(true); else task_keyscan_blue_led(false);
+    } else if ((s_menu_blue_phase & 1u) != 0u) task_keyscan_blue_led(true); else task_keyscan_blue_led(false);
 }

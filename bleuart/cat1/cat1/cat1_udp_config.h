@@ -8,7 +8,7 @@
 #ifndef BSP_CAT1_UDP_CONFIG_H
 #define BSP_CAT1_UDP_CONFIG_H
 
-#if 1   /* 0=自己 106.53.179.53，1=赛科 120.48.54.123 */
+#if 0   /* 0=自己 106.53.179.53，1=赛科 120.48.54.123 */
 #define CAT1_UDP_REMOTE_HOST   "120.48.54.123"     // 服务器地址 赛科
 #else
 #define CAT1_UDP_REMOTE_HOST   "106.53.179.53"     // 服务器地址 自己
@@ -68,8 +68,21 @@
 #define CAT1_OTA_AT_TOTAL_WAIT_MS  3000u
 #define CAT1_OTA_CHUNK_RETRY_MS    CAT1_OTA_AT_TOTAL_WAIT_MS
 
+/* 手册（NT26 AT 手册 2.2.34）：AT+IPR 最大响应时间 5s，
+ * 且设置为 AUTO_SAVE（掉电保存，无需 AT&W）。原先 300ms 会把慢应答误判为不支持。 */
+#define CAT1_BAUD_IPR_WAIT_MS      5000u
+
 /** 同一 req_seq 连续重试超过此次数则 PAUSE 写断点，随后直接发 0x41 续传 */
 #define CAT1_OTA_CHUNK_RETRY_MAX    5u
+
+/** 临时诊断：开机问一次模组支持的波特率（AT+IPR=?）并打印响应。量产改 0。 */
+#define CAT1_BAUD_DIAG_DUMP         1U
+
+/* 模组 USART1 波特率。USART 固定 16 倍过采样，上限 = PCLK2(64MHz)/16/16 = 250k，
+ * 所以 230400 是可选最高档；115200 作为模组不接受高速率时的兜底。
+ * 改这里要同时确认模组支持 AT+IPR。 */
+#define CAT1_MODEM_BAUD             230400u
+#define CAT1_MODEM_BAUD_FALLBACK    115200u
 
 // ECSOST 整行 AT 长度：前缀 + Hex(2×PDU)；供 usart2 / skt_udp 共用
 #define CAT1_AT_LINE_MAX        (48u + (CAT1_UDP_MAX_UDP_PDU * 2u))
@@ -131,21 +144,33 @@
  * 0=关闭以减轻 debug 串口占用（利于 ECSORF 收包）；1=联调打开。
  * CME/timeout/rebuild 等错误日志不受此开关影响。
  */
-#define CAT1_UDP_TXRX_LOG_ENABLE      1u
+#define CAT1_UDP_TXRX_LOG_ENABLE      0u
 
 #if CAT1_UDP_TXRX_LOG_ENABLE
     #include "co_printf.h"
     #define CAT1_UDP_LOG(fmt, ...)   co_printf(fmt, ##__VA_ARGS__)
 #else
-    #define CAT1_UDP_LOG(fmt, ...)   ((void)0)
+    /* 关闭时仍要保留参数引用：用 if (0) 包住，编译器在编译期整块消掉（零代码零耗时），
+     * 但语法上仍然"使用"了这些变量，否则只在该日志里出现的局部变量会报
+     * #550-D「set but never used」。两个使用点（cat1_skt_udp.c / rc_cat1_bridge.c）
+     * 都已直接 include co_printf.h，这里无需再包含。 */
+    #define CAT1_UDP_LOG(fmt, ...)   do { if (0) { co_printf(fmt, ##__VA_ARGS__); } } while (0)
 #endif
 
-/** 1=0x41 下行 parse fail 时打印 hex（联调完改 0） */
-#define OTA_DEBUG_DUMP_RX             1u
-/** 1=首次 uplink req_seq=1 发送前打印 hex（联调完改 0） */
-#define OTA_DEBUG_DUMP_TX             1u
+/** 1=0x41 下行 parse fail 时打印 hex（已改为 0：OTA 提速，仅出错时才有输出） */
+#define OTA_DEBUG_DUMP_RX             0u
+/** 1=首次 uplink req_seq=1 发送前打印 hex（已改为 0：OTA 提速） */
+#define OTA_DEBUG_DUMP_TX             0u
 /** 1=打印整帧；0=仅 head(34B)+tail(CRC+0x16) */
 #define OTA_DEBUG_DUMP_FULL           1u
 #define OTA_DEBUG_DUMP_HEAD_BYTES     34u
+
+/**
+ * 1=每片打印 OTA 进度（`chunk N/M @ 0x…`、`uplink req_seq=…`）。
+ * 433 片会产生约 867 行 / 3.6 万字符，debug 串口 115200 逐字符忙等（~87µs/字符），
+ * 整轮 OTA 因此多花约 3 秒。0=关闭，进度改看蓝灯慢闪。
+ * 需要按片核对 Flash 地址时临时改 1。
+ */
+#define OTA_PROGRESS_LOG              0u
 
 #endif /* BSP_CAT1_UDP_CONFIG_H */

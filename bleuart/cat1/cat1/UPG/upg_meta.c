@@ -121,13 +121,22 @@ static uint16_t append_str(uint8_t *buf, uint16_t cap, uint16_t pos, const char 
     return pos;
 }
 
+/**
+ * @brief  把 usr1 里的 fw: 行改成编译期版本号，**只换版本号，行尾原样保留**
+ * @note   APP 写进来时每行以 "\0\n" 结尾（实测 hex：`... 30 30 00 0A`）。
+ *         旧实现按 "fw:<ver>\n" 重写整行，会丢掉末尾那个 0x00，
+ *         导致「写入 145 字节、回读 144 字节」的字节不一致，APP 可能因此判数据无效。
+ *         这里只替换 fw: 与行尾之间的版本号字段，行尾字节原样搬移。
+ */
 uint16_t upg_meta_usr1_sync_fw(uint8_t *buf, uint16_t total, uint16_t cap)
 {
-    static const char k_fw[] = "fw:" UPG_META_APP_BUILD "\n";
-    const uint16_t new_len = (uint16_t)(sizeof(k_fw) - 1u);
+    const char k_ver[] = UPG_META_APP_BUILD;
+    const uint16_t new_ver_len = (uint16_t)(sizeof(k_ver) - 1u);
     uint16_t i;
     uint16_t end;
-    uint16_t old_len;
+    uint16_t nl;
+    uint16_t term;
+    uint16_t old_ver_len;
     uint16_t body;
     uint16_t crc;
 
@@ -145,19 +154,34 @@ uint16_t upg_meta_usr1_sync_fw(uint8_t *buf, uint16_t total, uint16_t cap)
         while (end < total && buf[end] != '\n') {
             ++end;
         }
-        if (end < total) {
-            ++end;                     /* 把换行也算进旧行 */
+        if (end >= total) {
+            return total;              /* 没有换行，格式不认识，不动 */
         }
-        old_len = (uint16_t)(end - i);
-        if (old_len == new_len && memcmp(buf + i, k_fw, new_len) == 0) {
-            return total;              /* 已经一致，不动 */
+        nl = end;                      /* '\n' 的位置 */
+        /* 行尾 = '\n' 之前连续的 0x00 / 0x0D（APP 用 "\0\n" 分隔） */
+        term = nl;
+        while (term > (uint16_t)(i + 3u)
+               && (buf[term - 1u] == 0x00u || buf[term - 1u] == 0x0Du)) {
+            --term;
         }
-        if ((uint16_t)(total - old_len + new_len) > cap) {
-            return total;              /* 放不下就不改，宁可保持原样 */
+        old_ver_len = (uint16_t)(term - (uint16_t)(i + 3u));
+
+        if (old_ver_len == new_ver_len) {
+            if (memcmp(buf + i + 3u, k_ver, new_ver_len) == 0) {
+                return total;          /* 版本号已经一致，一个字节都不动 */
+            }
+            memcpy(buf + i + 3u, k_ver, new_ver_len);   /* 原地换，行尾保持原样 */
+        } else {
+            uint16_t old_tail = (uint16_t)(total - term);
+            uint16_t moved = (uint16_t)(total - old_ver_len + new_ver_len);
+
+            if (moved > cap) {
+                return total;          /* 放不下就不改，宁可保持原样 */
+            }
+            memmove(buf + i + 3u + new_ver_len, buf + term, (size_t)old_tail);
+            memcpy(buf + i + 3u, k_ver, new_ver_len);
+            total = moved;
         }
-        memmove(buf + i + new_len, buf + i + old_len, (size_t)(total - end));
-        memcpy(buf + i, k_fw, new_len);
-        total = (uint16_t)(total - old_len + new_len);
 
         body = (uint16_t)(total - 4u);
         crc = upg_crc16(buf + 4u, body, 0u);

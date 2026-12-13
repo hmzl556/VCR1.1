@@ -34,6 +34,7 @@
 Stack_Size      EQU     0x00000400
 
                 AREA    STACK, NOINIT, READWRITE, ALIGN=3
+                EXPORT  Stack_Mem               ; 供 gmem.c 扫描栈水位
 Stack_Mem       SPACE   Stack_Size
 __initial_sp
                                                   
@@ -41,6 +42,8 @@ __initial_sp
 ; <o>  Heap Size (in Bytes) <0x0-0xFFFFFFFF:8>
 ; </h>
 
+; 保持 8192，不要再调小：C 堆由应用与 BLE 协议栈共用（brt_malloc/malloc），
+; 已实测压小必然出问题。
 Heap_Size       EQU     0x00002000
 
                 AREA    HEAP, NOINIT, READWRITE, ALIGN=3
@@ -121,6 +124,19 @@ Reset_Handler   PROC
                 EXPORT  Reset_Handler             [WEAK]
                 IMPORT  __main
                 IMPORT  SystemInit
+                ; 栈水位预填充：把 MCU_STACK 整块写成 0xA5A5A5A5。
+                ; 复位时 SP 已在栈顶（__initial_sp），填充区全在 SP 之下，
+                ; 不会破坏任何现场。运行期由 stack_peak_used() 从栈底向上
+                ; 找第一个被改写的字，即可算出本次复位以来的峰值栈深。
+                LDR     R1, =Stack_Mem
+                LDR     R2, =(Stack_Mem + Stack_Size)
+                LDR     R3, =0xA5A5A5A5
+stack_fill      CMP     R1, R2
+                BCS     stack_filled
+                STR     R3, [R1]
+                ADDS    R1, R1, #4
+                B       stack_fill
+stack_filled
                 LDR     R0, =SystemInit
                 BLX     R0               
                 LDR     R0, =__main
@@ -136,30 +152,46 @@ NMI_Handler     PROC
 HardFault_Handler\
                 PROC
                 EXPORT  HardFault_Handler          [WEAK]
-                ; 1. 写崩溃信息到 SRAM 保留区 (0x2000BBE0)
+                ; 1. 取异常帧基址：EXC_RETURN(LR) bit2=0 → 帧在 MSP，=1 → 帧在 PSP。
+                ;    FreeRTOS 的任务跑在 PSP 上，旧代码固定读 MSP，任务里崩溃时
+                ;    取到的 PC 是错的。M0 是 Thumb-1：TST 的两个操作数都必须在 R0-R7。
+                MOVS    R1, #4
+                MOV     R3, LR
+                TST     R3, R1
+                BEQ     hf_frame_msp
+                MRS     R2, PSP
+                B       hf_frame_ready
+hf_frame_msp    MRS     R2, MSP
+hf_frame_ready
+                ; 2. 写崩溃现场到 SRAM 保留区 (0x2000BBE0)
+                ;    [0]=magic [1]=CFSR [2]=PC [3]=LR [4]=异常帧 SP
+                ;    [5]=握手失败标记 [6..7]=uptime
                 LDR     R0, =0x2000BBE0
                 LDR     R1, =0xDEADBEEF
-                STR     R1, [R0, #0]       ; CRASH_ADDR[0] = magic
-                MOVS    R1, #4
-                STR     R1, [R0, #4]       ; CRASH_ADDR[1] = reason=4
-                MRS     R2, MSP
-                LDR     R3, [R2, #24]
-                STR     R3, [R0, #8]       ; CRASH_ADDR[2] = faulting PC
-                ; 2. 使能 GPIOB 时钟 (RCC->APB2PCLKEN |= BIT(3))
+                STR     R1, [R0, #0]       ; CRASH[0] = magic
+                LDR     R1, =0xE000ED28    ; SCB->CFSR (MMFSR|BFSR|UFSR)
+                LDR     R1, [R1]
+                STR     R1, [R0, #4]       ; CRASH[1] = CFSR：区分取指/非法状态/越界访问
+                LDR     R1, [R2, #24]
+                STR     R1, [R0, #8]       ; CRASH[2] = 故障 PC（出错的那条指令）
+                LDR     R1, [R2, #20]
+                STR     R1, [R0, #12]      ; CRASH[3] = 故障时 LR（返回地址 = 调用者）
+                STR     R2, [R0, #16]      ; CRASH[4] = 异常帧 SP（崩溃瞬间的栈顶）
+                ; 3. 使能 GPIOB 时钟 (RCC->APB2PCLKEN |= BIT(3))
                 LDR     R0, =0x40021018    ; RCC->APB2PCLKEN
                 LDR     R1, [R0]
                 MOVS    R2, #8             ; RCC_APB2_PERIPH_GPIOB
                 ORRS    R1, R1, R2
                 STR     R1, [R0]
-                ; 3. 亮 LED1 (GPIOB->PBSC = BIT(3))
+                ; 4. 亮 LED1 (GPIOB->PBSC = BIT(3))
                 LDR     R0, =0x40010C18    ; GPIOB->PBSC
                 MOVS    R1, #8             ; GPIO_PIN_3
                 STR     R1, [R0]
-                ; 4. 延时 ~100ms
+                ; 5. 延时 ~100ms
                 LDR     R3, =2500000
 delay_loop      SUBS    R3, R3, #1
                 BNE     delay_loop
-                ; 5. 系统复位
+                ; 6. 系统复位
                 LDR     R0, =0xE000ED0C    ; SCB->AIRCR
                 LDR     R1, =0x05FA0004    ; VECTKEY | SYSRESETREQ
                 STR     R1, [R0]

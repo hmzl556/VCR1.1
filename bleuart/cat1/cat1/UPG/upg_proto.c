@@ -28,6 +28,12 @@
  * （主机测试只编译 upg_proto.c 时也会因缺 ir_learn.h 而失败）。 */
 void task_keyscan_set_ctrl_target(uint8_t target);
 
+/* task_keyscan.c 提供：下载失败后用红灯闪出错误码（客户现场无串口时的唯一反馈）。 */
+void task_keyscan_show_upg_error(uint8_t code);
+
+/* 最近一次写失败的码；0 = 无。新一轮写入开始时清零。 */
+static uint8_t s_err_code;
+
 #define UPG_CMD_HOST     0xF9u
 #define UPG_CMD_RC       0xFAu
 
@@ -59,7 +65,10 @@ void task_keyscan_set_ctrl_target(uint8_t target);
  */
 #include "log_level.h"
 #ifndef UPG_DEBUG_DUMP
-#define UPG_DEBUG_DUMP  LOG_ON(2)
+/* 每收一包 0x14 就在 GATT 写回调里打 ~364 字符（115200 下约 32ms），
+ * 会跨过多个 10ms 连接事件，实测是回执丢失的放大器。
+ * 降到 LOG_ON(3)：默认 LOG_VERBOSE=2 即关闭，需要抓包时再把 LOG_VERBOSE 提到 3。 */
+#define UPG_DEBUG_DUMP  LOG_ON(3)
 #endif
 
 #if UPG_DEBUG_DUMP
@@ -85,6 +94,22 @@ static void upg_dump(const uint8_t *p, uint16_t n)
 void upg_proto_init(void)
 {
     /* 会话态在进入会话时清零，这里无需额外初始化 */
+    s_err_code = UPG_ERR_NONE;
+}
+
+/**
+ * @brief  记录失败码并交给按键模块闪灯
+ * @note   只保留第一个错误：包序错会连带引发 CRC 不符，根因是包序。
+ *         会话尚未结束时先挂起，等 upg_session_end() 后由 task_keyscan 启动闪灯。
+ */
+static void upg_note_error(uint8_t code)
+{
+    if (code == 0u || s_err_code != 0u) {
+        return;
+    }
+    s_err_code = code;
+    co_printf("[UPG ] error code %u (LED will blink)\r\n", (unsigned)code);
+    task_keyscan_show_upg_error(code);
 }
 
 /** @brief 取会话态；未在会话中返回 NULL */
@@ -146,6 +171,7 @@ static uint8_t auth_allows(uint8_t op)
 void upg_proto_on_link_ready(void)
 {
     upg_ws_t *ws;
+    uint8_t fresh = (upg_session_busy() != 0u) ? 0u : 1u;
 
     /* 回调里只借工作区并置标志；发通知与停广播都留到任务上下文 */
     if (!upg_session_begin()) {
@@ -156,14 +182,19 @@ void upg_proto_on_link_ready(void)
     if (ws == NULL) {
         return;
     }
-    ws->st.reading = 0u;
-    /* APP 靠这条 FA 20 挑战帧判断 UPG 服务是否就绪（没收到它连 usr1 都不读，
-     * APP 侧显示版本/电视/机顶盒信息"无"），**但只容忍一次**：重复订阅时若
-     * 每次都发一个新随机数，APP 会判定异常并反复重订阅，最终降级只读 usr1 就退出
-     * （下载卡 0%，2026-11-28 实测，见实现方案 9.14）。
-     * 因此本会话发过一次（状态离开 IDLE）就不再发；发失败由 start_auth()
-     * 把状态复位回 IDLE，下一个订阅事件自然重试。 */
-    ws->st.auth_pending = (upg_auth_state() == UPG_AUTH_IDLE) ? 1u : 0u;
+    /* 手机可能对同一个 CCCD 连写两次（实测首次配对后出现两次 send start），
+     * 第二次再清 reading 会把进行中的分包读腰斩，APP 只收到半份后放弃。
+     * 因此只有"全新会话"才复位读状态与认证待发标志。 */
+    if (fresh != 0u) {
+        ws->st.reading = 0u;
+        /* APP 靠这条 FA 20 挑战帧判断 UPG 服务是否就绪（没收到它连 usr1 都不读，
+         * APP 侧显示版本/电视/机顶盒信息"无"），**但只容忍一次**：重复订阅时若
+         * 每次都发一个新随机数，APP 会判定异常并反复重订阅，最终降级只读 usr1 就退出
+         * （下载卡 0%，2026-11-28 实测，见实现方案 9.14）。
+         * 因此本会话发过一次（状态离开 IDLE）就不再发；发失败由 start_auth()
+         * 把状态复位回 IDLE，下一个订阅事件自然重试。 */
+        ws->st.auth_pending = (upg_auth_state() == UPG_AUTH_IDLE) ? 1u : 0u;
+    }
 }
 
 /** @brief 在任务上下文发起双向认证第一步 */
@@ -399,6 +430,14 @@ static void on_downlink_data(const uint8_t *f, uint16_t len)
         (void)ble_upg_notify(ack, sizeof(ack));
         return;
     }
+    /* 主机重传上一包：上一包已落盘，只补发回执，不再重复写入。
+     * 触发场景是上一次 0x18 回执丢失（ATT 无空闲缓冲 / 空口丢包），主机超时重发。
+     * 若不认这一包，主机永远等不到回执 → 卡死 → 最后 CRC 不符报「写入失败」。 */
+    if (s->wr_expect != 0u && f[2] == (uint8_t)(s->wr_expect - 1u) && f[3] != 0u) {
+        co_printf("[UPG ] dup pkt seq=%u, re-ack\r\n", (unsigned)f[2]);
+        (void)ble_upg_notify(ack, sizeof(ack));
+        return;
+    }
     /* 包序/长度/越界校验通过后只置标志；落盘与回执都在任务上下文，
      * 数据此刻就留在 ws->io 里，主机在收到 0x18 前不会发下一包 */
     if (f[2] != s->wr_expect || f[3] == 0u || len < (uint16_t)(4u + (uint16_t)f[3])
@@ -406,6 +445,7 @@ static void on_downlink_data(const uint8_t *f, uint16_t len)
         co_printf("[UPG ] bad data pkt seq=%u exp=%u len=%u/%u\r\n",
                   (unsigned)f[2], (unsigned)s->wr_expect,
                   (unsigned)f[3], (unsigned)s->wr_len);
+        upg_note_error(UPG_ERR_PKT_SEQ);
         return;
     }
     s->wr_pkt_ready = 1u;
@@ -450,6 +490,9 @@ static void on_write_start(const uint8_t *f, uint16_t len)
     }
     s->pack_len = f[2];
     s->wr_type = (uint8_t)t;
+    /* 新一轮写入开始：清掉上一轮的失败码，避免旧错误影响本轮闪灯 */
+    s_err_code = UPG_ERR_NONE;
+    task_keyscan_show_upg_error(UPG_ERR_NONE);
     s->wr_len = (uint16_t)dlen;
     s->wr_crc = 0u;
     memset(&s->wo, 0, sizeof(s->wo));
@@ -614,6 +657,7 @@ static void poll_write(void)
         if (!upg_store_begin(&s->wo, (upg_store_type_t)s->wr_type, s->wr_len, &addr)) {
             send_result(UPG_OP_WRITE_START, UPG_RES_NO_DATA);
             co_printf("[UPG ] write start fail\r\n");
+            upg_note_error(UPG_ERR_WRITE_START);
             /* 存储侧已无法继续，主机多半也不会再发 0x13，同样收尾 */
             s->wr_abort = UPG_WR_ABORT_CLOSE;
             return;
@@ -645,6 +689,7 @@ static void poll_write(void)
         s->wr_pkt_ready = 0u;
         if (!upg_store_write(&s->wo, ws->io + 4u, n)) {
             co_printf("[UPG ] store write fail\r\n");
+            upg_note_error(UPG_ERR_STORE_WRITE);
             upg_store_abort(&s->wo);
             s->writing = 0u;
             return;
@@ -675,13 +720,16 @@ static void poll_write(void)
 
     /* 3) 终止读写：比对 CRC1/CRC2，一致才提交 */
     if (s->wr_abort == UPG_WR_ABORT_COMMIT) {
-        bool ok = (s->wo.written == s->wr_len) && (s->wr_crc == s->wr_crc1);
+        bool crc_match = (s->wo.written == s->wr_len) && (s->wr_crc == s->wr_crc1);
+        bool ok = crc_match;
 
         s->wr_abort = 0u;
         if (ok) {
             ok = upg_store_commit(&s->wo, s->wr_crc);
         }
         if (!ok) {
+            /* CRC 不符是最常见的现场失败，单独报；提交失败归到存储错误 */
+            upg_note_error(crc_match ? UPG_ERR_STORE_WRITE : UPG_ERR_CRC_MISMATCH);
             upg_store_abort(&s->wo);
         }
         s->writing = 0u;
@@ -712,6 +760,11 @@ void upg_proto_poll(void)
     if (ble_gap_get_peer() == NULL) {
         ble_upg_on_link_lost();
         if (upg_session_busy()) {
+            ws = upg_ws();
+            /* 写盘途中掉线：APP 会显示「已连接」但其实数据早已断流 */
+            if (ws != NULL && ws->st.writing != 0u) {
+                upg_note_error(UPG_ERR_SESSION_LOST);
+            }
             upg_session_end();      /* 恢复广播，须在任务上下文 */
         }
         return;

@@ -87,6 +87,30 @@ static void task_ble_lock_loop(void)
 		taskYIELD();
 	}
 }
+#if MEM_REPORT_ENABLE
+/**
+ * @brief  定期打一条 [MEM ]：主栈 / BLE 任务栈的峰值占用
+ * @note   用「时间戳取低位于 0」的方式节流，**不需要任何静态变量**
+ *         （RW_IRAM1 已经没有余量，任何 +4/+8 都会链接失败）。
+ *         主循环约 10ms 一轮，(now & 0x7FFF) < 20 即每 32.7 秒命中一次。
+ *         C 堆已确认不能压，这里只报两个栈的水位。
+ */
+static void mem_report_poll(void)
+{
+	uint32_t now = app_now_ms();
+
+	if ((now & 0x7FFFu) >= 20u) {
+		return;
+	}
+	co_printf("[MEM ] stack main=%u/%u ble=%u/%u, heap %u\r\n",
+	          (unsigned)stack_peak_used(), (unsigned)stack_region_bytes(),
+	          (unsigned)ble_task_stack_peak_used(), (unsigned)ble_task_stack_bytes(),
+	          (unsigned)heap_total_bytes());
+}
+#else
+static void mem_report_poll(void) { }
+#endif
+
 void task_ble_entry(void *pvParameters)
 {
 	(void)pvParameters;
@@ -239,6 +263,7 @@ void task_ble_entry(void *pvParameters)
         setSdkTimer(8U);
 		/* 复位前运行时长留档（供下次启动的 [RST] 诊断） */
 		rst_diag_save_uptime();
+		mem_report_poll();
 		// IWDG 喂狗
 		IWDG_ReloadKey();
 		taskYIELD();

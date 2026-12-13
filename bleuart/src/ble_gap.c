@@ -676,6 +676,14 @@ void ble_gap_led_indicate(void)
 	bool paired  = (ble_gap_get_peer() != NULL) || (peer_bonded_count() > 0);
 	uint32_t now = app_now_ms();
 
+	/* 失败码红灯闪烁期间蓝灯全灭：两灯同时闪，现场根本数不清红灯闪了几下。
+	 * 只退回状态机、保持 phase 不变，静默期结束后配对提示会自动恢复。 */
+	if (task_keyscan_upg_err_active() != 0u) {
+		g_pairing_led_state = false;
+		CLRLED2;
+		return;
+	}
+
 	if (pairing) {
 		/* 配对中：持续快闪 */
 		g_pairing_led_phase = PAIR_LED_FAST;

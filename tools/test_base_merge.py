@@ -54,6 +54,7 @@ static void RCC_EnableLpuartClk(unsigned en){(void)en;}
 static unsigned red,blue;
 #define SETLED1 do{red=1;}while(0)
 #define CLRLED1 do{red=0;}while(0)
+#define SETLED2 do{blue=1;}while(0)
 #define CLRLED2 do{blue=0;}while(0)
 #define taskENTER_CRITICAL() ((void)0)
 #define taskEXIT_CRITICAL() ((void)0)
