@@ -534,6 +534,15 @@ static void ble_gap_conn_update_cmpl(gap_event_t ev, void *ctx, le_peer_conn_upd
 		// 更新失败：保留上一次合规参数，不做越界配置
 		co_printf("conn param update failed:%02X, keep last good params", arg->result);
 	}
+	/* 协商结果以前完全看不到（盲点）：语音 125 帧/s 能不能发出去取决于这个间隔
+	 * 和每连接事件能带几包。1 单位 = 1.25ms，timeout 1 单位 = 10ms。 */
+	{
+		uint32_t intv_centi_ms = (uint32_t)arg->conn_intv * 125U;
+		co_printf("[GAP] conn upd result=0x%02X intv=%u(%u.%02u ms) lat=%u timeout=%u\r\n",
+		          (unsigned)arg->result, (unsigned)arg->conn_intv,
+		          (unsigned)(intv_centi_ms / 100U), (unsigned)(intv_centi_ms % 100U),
+		          (unsigned)arg->lantency_max, (unsigned)arg->timeout);
+	}
 }
 
 static gap_ev_cbk_t ble_gap_ev_cbk[] = {

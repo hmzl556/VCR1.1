@@ -1,6 +1,7 @@
 #include "gap.h"
 #include "gatt.h"
 #include "gmem.h"
+#include "app_heap.h"
 #include "br_timer.h"
 
 /* 这四个是链接符号，不是普通变量：
@@ -116,4 +117,30 @@ uint8_t stack_addr_inside(uint32_t addr)
 uint32_t heap_total_bytes(void)
 {
 	return (uint32_t)((uintptr_t)&__heap_limit - (uintptr_t)&__heap_base);
+}
+
+/* 探针只在栈上放指针，靠 app_heap_alloc（内部 brt_malloc，屏蔽中断）拿块再立刻还回，
+ * 不占任何静态 RAM —— RW_IRAM1 余量已经是 0。 */
+uint8_t heap_can_alloc(uint32_t n)
+{
+	void *p = app_heap_alloc((size_t)n);
+
+	if (p == 0) {
+		return 0U;
+	}
+	app_heap_free(p);
+	return 1U;
+}
+
+uint32_t heap_largest_block(void)
+{
+	static const uint16_t kProbe[] = { 2048U, 1024U, 512U, 256U, 128U, 64U, 32U };
+	uint32_t i;
+
+	for (i = 0U; i < (uint32_t)(sizeof(kProbe) / sizeof(kProbe[0])); ++i) {
+		if (heap_can_alloc(kProbe[i]) != 0U) {
+			return (uint32_t)kProbe[i];
+		}
+	}
+	return 0U;
 }

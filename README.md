@@ -242,7 +242,7 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 - 语音SBC每8ms最多提交1帧，过期积压不突发入队；跳过帧仍推进序号和时间戳，避免压缩来源时间。内存不足时丢弃并统计，不反复排队。该策略在重载时可能产生音频缺帧，需实机检验识别质量。
 - 编码器初始化失败时不继续启动ADC采集。
 - chr0只在Notification订阅时启用，chr2只在Indication订阅时启用；关闭订阅清空对应状态，不再把取消订阅日志误记为send start。不强行使能对端订阅，也未新增自动重建BLE栈。
-- K16日志改成start/stop requested，明确只是请求；实际开始输出 `[VOICE] start subscribed=1`，结束输出 `[VOICE] end submit=N drop=N blocked=N ret=N`。submit为本地提交次数，不代表空口确认；drop含限流或内存保护丢弃，blocked为编码帧因未连接/未订阅被阻止，ret为最后一次数据帧提交的返回值。
+- K16日志改成start/stop requested，明确只是请求；实际开始输出 `[VOICE] start subscribed=1`，结束输出 `[VOICE] end submit=N drop=N blocked=N ret=N`（2026-12-16 起该行在 `drop` 后追加了 `gap=heap=err=maxblk=`，见下文）。submit为本地提交次数，不代表空口确认；drop含限流或内存保护丢弃，blocked为编码帧因未连接/未订阅被阻止，ret为最后一次数据帧提交的返回值。
 
 验证：11组IR、12组APP、1组电量、1组新增语音/GATT保护测试，共25组通过。新增覆盖低内存不进入SDK、通知/指示路径、嵌套中断屏蔽恢复、100帧突发限流、序号时间戳推进、计时回绕、订阅开启/关闭真实回调。73个Keil C编译单元静态分析完成，保留原有11条SDK/FreeRTOS原始诊断。完整编译0错误、2个原有警告；软件02010000；固件184544字节，SHA256 `4beef43dca5b0bd1d8447aa04fa78e6b401fd98aedfd9d6baedfdf01c1daedd1`。ER_IROM1结束0x0102E75C，RW_IRAM0结束0x20003FC0，RW_IRAM1结束0x2000BAE0，未越过保留边界。本记录替代此前构建散列。
 
@@ -366,3 +366,53 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 回归：`python tools/test_base_merge.py` 17 组全通过（含新增 ATE1 回显 ICCID/ECSOCR id、脏行不死循环、CSCON→ATE0→CEREG 顺序）；其中 baud_sync 组已按 ATE0 更新时序断言。
 
 另：`CAT1_MODEM_BOOT_DELAY_MS` 由 2000 改为 **3000**（rc_cat1_bridge.c）。实机唤醒会话在 2 s 时模组尚未附着，导致 `+CCLK: 2000/01/01` 解析失败、`AT+CGATT?` 首查为 0；加到 3 s 后首条诊断即有效，省一次 CGATT 重试并避免冷启动首帧头退化。射频时刻的 PIN 复位本次未处理，仍需硬件电源余量或 `CAT1_CREATE_QUIET_MS` 加大，详见 `docs/遥控器随机重启问题分析-20261201.md`。
+
+## 2026-12-16 语音上行：堆保护 + drop 拆分 + 连接间隔日志 + 语音期间 CAT1 让路
+
+安卓实测（00:56 那次，nRF Connect 导出与串口日志对照）：手机收到 228 帧、seq 0..582 缺 355 帧，与固件 `[VOICE] end submit=228 drop=355` **完全一致** → 空口没丢，丢的全在设备内部；同时 38.3~38.7 s SDK 连打一串 `malloc fail`。
+
+`malloc fail` **不是应用打的**：字符串只存在于 `cs\src\cs.lib`，出处是 SDK 的 `..\host\portings\tmp_mem.c`，即 BLE 栈自己的分配器失败。
+
+原因：语音 125 帧/s ×（76 B 载荷 → SDK 入队 len+12 + 16 B FSM 节点 + 块头 ≈ 112 B）≈ **14 KB/s**，而 C 堆只有 **8192 B**；实测真正出门只有 48 帧/s，待发通知把堆占满 → 栈内 malloc 失败。那一刻 CAT1 还在跑 `AT+ECBCINFO` 和 Tag01 上报（组帧一次 `CAT1_UDP_MAX_UDP_PDU`=608 B），压上最后一根。
+
+改动：
+- `bleSendVoiceSbcFrame`（blecomm.c）：提交前先 `heap_can_alloc(1024)`（`gmem.c/h` 新增 `heap_can_alloc` / `heap_largest_block`），拿不到就丢这一帧（seq/ts 照常 +1/+8）；`drop` 拆成 `gap`（限流）/`heap`（堆保护）/`err`（notify 被拒）三个计数；`[VOICE] end` 行变成
+  `[VOICE] end submit=228 drop=355 gap=0 heap=0 err=0 maxblk=1024 blocked=0 ret=0`（`maxblk` = 结束时最大可分配档位）。
+- `ble_gap_conn_update_cmpl`：新增 `[GAP] conn upd result=0x00 intv=8(10.00 ms) lat=40 timeout=800` —— 协商后的连接间隔以前完全看不到，而 125 帧/s 能不能出门正取决于它。
+- `rc_cat1_poll_core`：语音采集期间（`g_audio_pcm_enabled`）不启动 CAT1 新业务（Tag10/Tag01、`AT+ECBCINFO` 等），在飞的 AT/UART 事务照常推进；与已有 `task_keyscan_ir_busy()` 让路同一位置、同一种写法。
+
+规范依据（`docs/GY T 407-2024 …docx` 附录 D）：D.2 正文写「语音数据包应包含**完整的一帧或多帧**语音数据」，表 D.9 是 SN(4B)+TS(4B)+可变长 data —— **一次 notify 打包多帧是允许的**，这是后续治本方案（需机顶盒/APP 侧按多帧解析）。另有两处规范偏差本轮按用户要求不动：表 D.11 Bitpool 规定 25（我们用 30）、表 D.9 的 TS 定义是"系统运行时间"（我们发的是从 0 起的相对时间轴）。
+
+验证：`tools/test_voice_transport.py` 增加 drop 拆分与堆保护断言（临时去掉堆保护后断言失败，负向验证过）；9 套 Python 测试全 PASS；`check_static.py` 86 单元 12 条基线；编译 0 error 0 warning，`ble.bin` 220540 字节 SHA256 `423D99763D14717C2D8E5930A3267BF591CE62B0F1D29A5C9AAF6F581A9C8428`，`RW_IRAM0` 结束 `0x20003EE0`（余 288 B，比改前少 12 B 即三个新计数），`RW_IRAM1` 仍 `0x2000BBE0`（余 0）。
+
+待实机复测：接机顶盒（或 nRF Connect）按住语音键 5 s，看 `[VOICE] end` 的 `gap/heap/err/maxblk` 与 `[GAP] conn upd` 的连接间隔；同时确认语音期间不再出现 `malloc fail`。
+
+抓包解码工具：`python tools/voice_sbc_dump.py <nRF Connect 导出文本> -o artifacts\voice\<名字>`，按 seq 归零自动分段，输出每段 `<名字>_sN.sbc` / `_timeline.sbc` / `.wav` 以及帧数、缺口直方图（“缺 1 帧”= 8 ms 限流抖动；“大缺口”= 堆或链路）、每帧 RMS 电平。产物统一放工程的 `artifacts\voice\`（已加 .gitignore），不要写到工程外面。
+
+### 2026-12-16 起音“噗”声：PCM 去直流（app_audio_pcm.c）
+
+用上面 01:36 那 4 段的 WAV 听出、又逐帧拆开确认：每次起采都有 60~90 ms 的“噗”，**逐帧均值（直流）占能量 93~99%**——MICBIAS/PGA 上电让 ADC 输出一个 **+8235 counts（0.25 FS）的直流阶跃**，按 τ≈25 ms 衰减，到第 14~16 帧（110~130 ms）才落回噪声底。`PCM_STARTUP_DISCARD_HALVES 8`（约 65 ms）只丢到半腰，剩下的就发出去了。
+
+改法（`PcmRemoveDc`，在 `PcmStripPeriodicWord` 之后、编码之前就地处理）：
+- 一阶高通 `y = x - dc`，`dc` 用 Q8 定点（counts×256）慢速跟住直流；起音头用**快档**（步长 16 样点，截止≈160 Hz）把阶跃迅速吸掉，`|dc| < 256 counts` 后自动切**慢档**（步长 1024 样点，截止≈2.5 Hz），只跟慢漂移、不伤语音低频；
+- 每次 `Audio_Pcm_ResetStartupState()` 把 `dc` 清零并回到快档（每次起采都重新跟一次）；
+- 全用乘/除不用移位（有符号移位 cppcheck 会报 `shiftNegativeLHS`），加半步长做舍入避免截断偏置；输出限幅到 int16。
+- **没有加大丢弃半缓冲**，所以不损失语音。静态量 8 B，落在 `RW_IRAM0`（余量 288 → 280 B）。
+
+验证（新增 `python tools/test_audio_dc.py`，从源码按 BEGIN/END 标记抠出这段实现单独编译）：同参数阶跃 -13.3 dBFS → 第 0 帧 **-24.7**、第 1 帧 -44.1、第 2 帧 -46.4、第 4 帧 -51.1 dBFS；1 kHz 语音电平信号增益 **0.00 dB**、残余直流 -1.3 counts；满幅 + 大直流时正确限幅不回绕。把 `PCM_DC_FAST_DIV` 改成 4096 做负向验证，第 0 帧回到 -13.8 dBFS 并触发断言失败。构建 0 error 0 warning，`ble.bin` 220752 字节 SHA256 `ADEC8CF41CA75970A1CEBD3180C896FC7E18EA07F04C4ED424137831E8E682D9`；9+1 套 Python 测试全 PASS，`check_static.py` 仍是 12 条基线。
+
+### 2026-12-16 语音限流：8 ms 硬限流 → 令牌桶（`blecomm.c`）
+
+01:36 与 02:31 两次实测 `gap` 丢帧稳定在 **21~25%**，手机侧缺口直方图**全是“缺 1 帧”**。原因不是循环慢，而是**三层拍频**：
+1. DMA 帧距是 **8.13 ms**（128 采样 @ 实测 15.75 kHz，不是整 8 ms）；
+2. 每帧要等下次轮询才处理，相对 DMA 中断有 **0~2 ms** 抖动（主循环是纯轮询，约 2 ms 一轮；`[MEM ]` 那条 53 字符的打印本身就阻塞 4.6 ms，所以别用 `[MEM ]` 行数反推循环周期）；
+3. 限流用的是 **1 ms 粒度**的 `app_now_ms()`。
+→ “上一帧晚 1 ms + 这一帧准点”就量成 7 ms 被 `now-last < 8` 丢掉；丢掉又不更新 last，所以不会连丢，都是“缺 1 帧”。
+
+改法（`bleSendVoiceSbcFrame`）：`VOICE_SBC_CREDIT_MAX_MS 16`，`s_voice_credit_ms` 每毫秒攒 1 ms 额度、封顶 16 ms，提交一帧扣 8 ms，额度不足才丢（仍计入 `gap`）；`bleResetVoiceSbcSeq()` 里置 8。这样抖出来的 7 ms 帧用上次余额补上不丢；主循环真被卡住时额度最多攒到 16 ms（最多补 2 帧），**“防突发灌满 8 KB 堆”的能力照旧**；长期速率仍封在 125 帧/s。多 4 B 静态量（`RW_IRAM0` 余量 280 → 276 B）。
+
+仿真（帧距 8.13 ms、循环 2 ms、±30% 抖动、1 ms 计时）：旧硬限流 **23.0%**（与实测 21~25% 吻合），令牌桶 cap=16 **0%**；循环抬到 8 ms 时旧规则 29.6%、令牌桶 0.8%（所以“把循环做成 8 ms”不是解法）。
+
+验证：`tools/test_voice_transport.py` 新增“7/8/9 ms 交替帧距一个都不丢”的断言（旧规则会丢 4 帧）；把额度累加注释掉做负向验证，断言失败。构建 0 error 0 warning，`ble.bin` 220808 字节 SHA256 `9AB120FA5903323B9964639648F5141EECECD55571E44020A9D6B5653954A39B`，`RW_IRAM0` 结束 `0x20003EEC`；10 套 Python 测试全 PASS，`check_static.py` 12 条基线不变。
+
+> 上面三件（`malloc fail` / 起音"噗" / 21~25% 丢帧）的完整排查数据、仿真、上板复测对照与遗留项，汇总在 [`docs/语音链路排查结论-20261216.md`](docs/语音链路排查结论-20261216.md)。

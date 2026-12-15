@@ -34,6 +34,9 @@ static int gatts_chr_val_indicate(void *p,void *c,uint8_t *v,uint16_t n){assert(
 #define malloc mock_malloc
 #define free mock_free
 #define co_printf(...) ((void)0)
+static uint32_t heap_free_mock=4096;
+static uint8_t heap_can_alloc(uint32_t n){return n<=heap_free_mock;}
+static uint32_t heap_largest_block(void){return heap_free_mock;}
 #include "blecomm.c"
 void test_cccd(void);
 int main(void){
@@ -46,12 +49,27 @@ int main(void){
  bleSendEn=0xa6;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==1&&notify_count==1);
  for(n=0;n<100;n++)bleSendVoiceSbcFrame(data,64);
  assert(s_voice_submitted==1&&s_voice_dropped==100&&g_voice_sbc_ts==808);
+ assert(s_voice_drop_gap==100&&!s_voice_drop_heap&&!s_voice_drop_err);
  now=8;fail=1;bleSendVoiceSbcFrame(data,64);assert(s_voice_dropped==101&&s_voice_last_error==17&&notify_count==1);
+ assert(s_voice_drop_err==1&&s_voice_drop_gap==100);
  now=16;fail=0;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==2&&notify_count==2);
+ /* Heap guard: low on heap -> frame dropped before SDK entry, seq/ts still advance. */
+ bleResetVoiceSbcSeq();now=100;heap_free_mock=512;bleSendVoiceSbcFrame(data,64);
+ assert(!s_voice_submitted&&s_voice_dropped==1&&s_voice_drop_heap==1&&notify_count==2&&g_voice_sbc_ts==8);
+ now=108;bleSendVoiceSbcFrame(data,64);assert(s_voice_dropped==2&&s_voice_drop_heap==2&&!s_voice_drop_gap&&notify_count==2);
+ heap_free_mock=4096;now=116;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==1&&notify_count==3);
  bleResetVoiceSbcSeq();now=0xfffffffcu;bleSendVoiceSbcFrame(data,64);now+=8;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==2);
- bleResetVoiceSbcSeq();assert(!s_voice_submitted&&!s_voice_dropped&&!s_voice_no_link&&!s_voice_sent);
+ /* Token bucket: DMA frame cadence is 8.13 ms, which a 1 ms timer reports as 7/8/9 ms gaps.
+    The old hard "<8 ms" rule dropped every 7 ms frame; the credit absorbs them all. */
+ { static const uint8_t gaps[]={8,9,8,8,9,7,8,9,8,7,8,9,9,8,7,8}; unsigned k;
+   bleResetVoiceSbcSeq();now=1000;bleSendVoiceSbcFrame(data,64);
+   for(k=0;k<sizeof(gaps);k++){now+=gaps[k];bleSendVoiceSbcFrame(data,64);}
+   assert(s_voice_drop_gap==0&&s_voice_dropped==0&&s_voice_submitted==(unsigned)(sizeof(gaps)+1));
+ }
+ bleResetVoiceSbcSeq();assert(!s_voice_submitted&&!s_voice_dropped&&!s_voice_no_link&&!s_voice_sent
+                            &&!s_voice_drop_gap&&!s_voice_drop_heap&&!s_voice_drop_err);
  test_cccd();
- puts("voice transport: IRQ restoration, low-memory rejection before SDK entry, indication/notification, subscription gate, 100-frame burst bound, source timestamps, wrap PASS");
+ puts("voice transport: IRQ restoration, low-memory rejection before SDK entry, indication/notification, subscription gate, 100-frame burst bound, drop split(gap/heap/err), heap guard before SDK entry, token-bucket cadence absorption, source timestamps, wrap PASS");
  return 0;
 }
 '''

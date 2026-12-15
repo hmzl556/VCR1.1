@@ -47,6 +47,60 @@ static int16_t s_filtered_half[ADC_DMA_HALF_SIZE];
 
 #define PCM_STARTUP_DISCARD_HALVES   (8U)
 
+/* ===== PCM 起音直流去除 BEGIN =====
+ * 每次开始采集，MICBIAS/PGA 上电会让 ADC 输出一个直流阶跃：2026-12-16 实测峰值
+ * +8235 counts（0.25 FS），按 τ≈25 ms 衰减，逐帧能量 93~99% 是直流；只丢 8 个半缓冲
+ * （约 65 ms）时它还停在半腰，APP 侧听成"噗"的一声，要到第 14~16 帧（110~130 ms）才
+ * 落到噪声底。这里做一阶高通（y = x - dc，dc 慢速跟住直流）：
+ *   - 起音头用快档（步长 16 样点，截止≈160 Hz），几十毫秒内把阶跃吃掉；
+ *   - |dc| 掉进 ±PCM_DC_FAST_LIMIT 后自动切慢档（步长 1024 样点，截止≈2.5 Hz），
+ *     只跟慢漂移，不伤语音低频。
+ * 合成同参数阶跃验证（tools/test_audio_dc.py）：-13.3 dBFS 的冲击 → 第 0 帧 -24.7、
+ * 第 1 帧 -44.1、第 2 帧 -46.4、第 4 帧 -51.1 dBFS；1 kHz 语音电平信号增益 0.00 dB、
+ * 残余直流不到 2 counts。不用加大丢弃半缓冲，所以不损失任何语音
+ * （见 docs/暂时改动文档.md 2026-12-16）。 */
+#define PCM_DC_FAST_DIV      (16)    /* 2^4：快档时间常数 16 样点，截止≈160 Hz */
+#define PCM_DC_SLOW_DIV      (1024)  /* 2^10：慢档时间常数 1024 样点，截止≈2.5 Hz */
+#define PCM_DC_FAST_HALF     (PCM_DC_FAST_DIV / 2)
+#define PCM_DC_SLOW_HALF     (PCM_DC_SLOW_DIV / 2)
+#define PCM_DC_FAST_LIMIT    (256)   /* counts：|dc| 小于它就说明阶跃已经跟掉 */
+/* 直流估计用 Q8 定点（单位 = counts×256）。整数版一阶滤波有半步长的死区，实测会停在离
+ * 真值 200~500 counts 处（残余直流 -38 dBFS 量级），Q8 后死区只剩几个 counts。
+ * 全部用乘/除不用移位：有符号左/右移在 C 里是实现定义/未定义行为（cppcheck 会报
+ * shiftNegativeLHS）；加半个步长做舍入，避免截断带来的固定偏置。 */
+static int32_t s_pcm_dc_q8 = 0;
+static uint8_t s_pcm_dc_fast = 1U;
+
+/* 就地处理一段 PCM（count 个样点）：去掉直流并限幅到 int16。 */
+static void PcmRemoveDc(int16_t *data, uint16_t count)
+{
+	uint16_t i;
+
+	for (i = 0U; i < count; ++i) {
+		int32_t x = (int32_t)data[i];
+		int32_t diff_q8 = (x * 256) - s_pcm_dc_q8;
+		int32_t y;
+
+		if (s_pcm_dc_fast != 0U) {
+			s_pcm_dc_q8 += (diff_q8 + PCM_DC_FAST_HALF) / PCM_DC_FAST_DIV;
+			if ((s_pcm_dc_q8 > -(PCM_DC_FAST_LIMIT << 8)) && (s_pcm_dc_q8 < (PCM_DC_FAST_LIMIT << 8))) {
+				s_pcm_dc_fast = 0U;
+			}
+		} else {
+			s_pcm_dc_q8 += (diff_q8 + PCM_DC_SLOW_HALF) / PCM_DC_SLOW_DIV;
+		}
+
+		y = x - (s_pcm_dc_q8 / 256);
+		if (y > 32767) {
+			y = 32767;
+		} else if (y < -32768) {
+			y = -32768;
+		}
+		data[i] = (int16_t)y;
+	}
+}
+/* ===== PCM 起音直流去除 END ===== */
+
 void Audio_Pcm_ResetStartupState(void)
 {
 	__disable_irq();
@@ -63,6 +117,8 @@ void Audio_Pcm_ResetStartupState(void)
 	g_pcm_pending_sample = 0;
 	g_pcm_pending_valid = 0U;
 	g_pcm_startup_discard_halves = PCM_STARTUP_DISCARD_HALVES;
+	s_pcm_dc_q8 = 0;           /* 每次起采重新从快档开始跟这个阶跃 */
+	s_pcm_dc_fast = 1U;
 	__enable_irq();
 }
 
@@ -378,6 +434,7 @@ void Audio_Pcm_CheckAndProcess(void)
 		}
 	#if PCM_PERIODIC_FILTER_ENABLE
 		filtered_count = PcmStripPeriodicWord(&g_adc_dma_buffer[0], ADC_DMA_HALF_SIZE, s_filtered_half);
+		PcmRemoveDc(s_filtered_half, filtered_count);
 		if (g_pcm_raw_output_enabled != 0U) {
 			PrintPcmHexLine(s_filtered_half, filtered_count);
 		} else {
@@ -406,6 +463,7 @@ void Audio_Pcm_CheckAndProcess(void)
 		}
 	#if PCM_PERIODIC_FILTER_ENABLE
 		filtered_count = PcmStripPeriodicWord(&g_adc_dma_buffer[ADC_DMA_HALF_SIZE], ADC_DMA_HALF_SIZE, s_filtered_half);
+		PcmRemoveDc(s_filtered_half, filtered_count);
 		if (g_pcm_raw_output_enabled != 0U) {
 			PrintPcmHexLine(s_filtered_half, filtered_count);
 		} else {

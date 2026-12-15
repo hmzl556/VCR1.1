@@ -28,3 +28,4 @@ prj/Listings/
 *.iex
 boot_build.log
 tools/__pycache__/
+artifacts/voice/

@@ -56,6 +56,7 @@ python tools\test_cat1_pins.py     # CAT1 引脚
 python tools\test_manual_upgrade_check.py
 python tools\test_rc_hs.py         # RC-HS1 握手
 python tools\test_voice_transport.py
+python tools\test_audio_dc.py      # 语音起音直流去除（PcmRemoveDc）
 python tools\check_static.py       # 静态分析，12 条诊断是基线，不许变多
 ```
 

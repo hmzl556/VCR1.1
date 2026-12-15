@@ -66,6 +66,21 @@ uint8_t stack_addr_inside(uint32_t addr);
  */
 uint32_t heap_total_bytes(void);
 
+/**
+ * @brief  探一次「现在还能不能连续拿到 n 字节」，探完立刻释放
+ * @return 1=能拿到; 0=拿不到
+ * @note   语音发送热路径用它做提交前的堆保护：8KB 堆同时喂 125 帧/s 的 BLE 通知
+ *         （SDK 每帧约 112B）和 CAT1 组帧（608B）会被榨干，SDK 自己就会打
+ *         "malloc fail"（2026-12-16 实测连打一串）。宁可语音丢帧也不要把堆用光。
+ */
+uint8_t heap_can_alloc(uint32_t n);
+
+/**
+ * @brief  当前最大可分配档位（2048/1024/512/…/32/0），只用于诊断打印
+ * @note   阶梯逐档试 malloc+free，不要在热路径每帧调用。
+ */
+uint32_t heap_largest_block(void);
+
 void initialGmem(void);
 
 #endif /* _GMEM_H_ */
