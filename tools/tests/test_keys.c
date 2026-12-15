@@ -486,4 +486,24 @@ int main(void){unsigned i;
   scan(t+630,1u<<3,0);scan(t+640,0,0);scan(t+680,0,0);
   ir_dl_mock=0u;ir_dl_tv_only=0u;
  }
+ /* KEY_DEBOUNCE_MS 2026-12-15 由 20 降到 10 ms：轻触 15 ms 必须能发码
+  * （旧值 20 时 15 ms 不足，会走 debounce drop）；5 ms 就松的仍然丢弃。 */
+ {
+  unsigned t=300000,n;
+  pm_value=PM_STATE_WORKING;connected=false;
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+  scan(t-200,0,0);scan(t-160,0,0);
+  n=ir_presses;
+  scan(t,1u<<3,3);          /* 读到键号 → DEBOUNCE，ts=t */
+  scan(t+15,1u<<3,0);       /* 15 ms 后仍在按：15 >= 10 → 确认并发码 */
+  assert(ir_presses==n+1&&last_ir_key==3);
+  scan(t+20,0,0);scan(t+40,0,0);scan(t+80,0,0);
+  n=ir_presses;
+  scan(t+200,1u<<3,3);      /* 按 5 ms 就松 → 不够 10 ms，丢弃 */
+  scan(t+205,0,0);
+  scan(t+280,0,0);
+  assert(ir_presses==n);
+  connected=true;
+ }
  puts("keys: POWER learning, held-entry suppression, silk-number key routing, feedback/save failure, OTA cancel/blue 1s-on-300ms-off LED ownership, UPG fail-code red blink with settle window and session deferral, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection, low-battery warn BLE/IR + 3 blinks + sleep PASS");return 0;}

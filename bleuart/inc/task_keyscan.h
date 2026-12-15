@@ -3,7 +3,10 @@
 
 #include <stdint.h>
 
-#define KEY_DEBOUNCE_MS				20U
+/* 按键确认窗口：从读到键号到"键仍在按下"的校验间隔。
+ * KEYSCAN 硬件本身已有 DTS_10MS 消抖，软件再等 20ms 会让快速轻触(<30ms)
+ * 被判为 drop（2026-12-15 实测 313 次按下有 6 次因它丢弃），故降到 10ms。 */
+#define KEY_DEBOUNCE_MS				10U
 #define KEY_LONG_PRESS_MS			50U
 #define KEY_RELEASE_TIMEOUT_MS		20U
 
