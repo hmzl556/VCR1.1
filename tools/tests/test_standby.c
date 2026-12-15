@@ -25,4 +25,7 @@ int main(void){unsigned a,i;for(a=0;a<2;++a)for(i=0;i<16;++i)modes[a][i]=5;
  pm_standby_exit();assert(resumes==1&&locks==1&&uart_restores==1&&ir_restores==1&&params.intv_min==8);
  assert(modes[0][4]==2&&modes[0][5]==2&&modes[1][4]==2);
  assert(RCC->APB1PCLKEN==0x1234&&RCC->APB2PCLKEN==0x5678&&RCC->AHBPCLKEN==0x9abc);
+ /* 休眠路径退出待机: 恢复外设/时钟/SDK 定时器, 但不改动连接参数 */
+ pm_standby_enter();params.intv_min=40;pm_standby_exit_for_sleep();
+ assert(resumes==2&&uart_restores==2&&ir_restores==2&&params.intv_min==40);
  puts("standby: KEYSCAN pins retained, V1.2 UART/IR independent park/restore, clocks, SDK timer and sleep locks PASS");return 0;}

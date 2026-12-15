@@ -26,6 +26,7 @@
 #include "heartbeat.h"
 #include "task_keyscan.h"
 #include "ble_adv.h"    /* ble_adv_start_by_bonding() — 唤醒后复用栈重启广播 */
+#include "ble_gap.h"    /* ble_gap_get_peer() — 休眠保持连接唤醒判据 */
 #include "upg_session.h" /* upg_session_busy() — 键值下载会话期间禁止休眠 */
 
 extern volatile uint8_t g_audio_pcm_enabled;
@@ -146,8 +147,7 @@ static void pm_exit_standby(void)
 
 /**
  * @brief  进入休眠态的操作
- * @note   停止广播、断开连接、配置唤醒源、进入 Sleep 模式
- *         TODO: 第6步实现详细休眠流程
+ * @note   保持 BLE 连接（已连接时）、停止广播、关外设、br_sleep 深睡
  */
 static void pm_enter_sleep(void)
 {
@@ -161,20 +161,20 @@ static void pm_enter_sleep(void)
 
     /*
      * pm_sleep_enter() handles all sleep-mode hardware operations:
-     *   1. Stop BLE advertising
-     *   2. Reset bleAdvStat (main loop will restart BLE after wake)
+     *   1. Keep BLE link if connected and apply standby connection params
+     *   2. Stop BLE advertising
      *   3. Shutdown non-essential peripherals (LED, CAT1 UART, etc.)
-     *   4. Configure RTC wakeup timer (LSI 2KHz, N-second interval)
-     *   5. Enter PWR_EnterSLEEPMode(WFI) — CPU stops here
+     *   4. Deep sleep via br_sleep() loop until key press or heartbeat due
      *
-     * On wakeup (KEYSCAN EXTI or RTC), this function returns the wake reason.
+     * On wakeup, this function returns the wake reason.
      */
     wake_reason = pm_sleep_enter();
 
     /*
      * 休眠唤醒后：CAT1 UART/模组状态已在 sleep 流程中关闭，需重新初始化；
-     * pm_wakeup_entry() 按绑定关系切到 SILENT/RECONNECTING 并刷新 PM 计时。
-     * bleAdvStat 保持 0xa6 (见 pm_sleep.c): 复用现有 BLE 栈重启广播,
+     * pm_wakeup_entry() 优先判断连接是否仍在：仍连接→WORKING；
+     * 睡眠期间断链→按绑定切 RECONNECTING/SILENT 并刷新 PM 计时。
+     * bleAdvStat 保持 0xa6 (见 pm_sleep.c): 复用现有 BLE 栈,
      * 不重建栈 (重建=二次 malloc → HardFault)。
      */
     rc_cat1_init();
@@ -182,14 +182,19 @@ static void pm_enter_sleep(void)
     /* 恢复 8ms sdk 定时器 (FreeRTOS tick): 休眠入口已暂停, 否则唤醒后
      * tick 一直冻结 (vTaskDelay 等会挂死) */
     sdk_timer_resume();
-    /*
-     * 模式B(复用栈): 不再重建 GATT 服务表。重建依赖 gatts_svc_delete
-     * 释放内存, 实测该 SDK 不释放 → malloc fail → HardFault → 冷启动,
-     * 心跳计时与唤醒按键业务被复位打断 (见 doc/休眠唤醒模式回退说明.md)。
-     * STB 带旧缓存跳过订阅的问题由回连自旋强开 + RC 会话恢复补偿
-     * (见 doc/回连语音RC失效问题追踪.md), 根因已提 STB 侧问题单。
-     */
-    ble_adv_start_by_bonding();
+    if (pm_state_get() == PM_STATE_WORKING) {
+        /* 复用现有链路: 恢复工作态 10ms/lat40 参数, 无需重启广播 */
+        pm_conn_params_set_working();
+    } else {
+        /*
+         * 模式B(复用栈): 不再重建 GATT 服务表。重建依赖 gatts_svc_delete
+         * 释放内存, 实测该 SDK 不释放 → malloc fail → HardFault → 冷启动,
+         * 心跳计时与唤醒按键业务被复位打断 (见 doc/休眠唤醒模式回退说明.md)。
+         * STB 带旧缓存跳过订阅的问题由回连自旋强开 + RC 会话恢复补偿
+         * (见 doc/回连语音RC失效问题追踪.md), 根因已提 STB 侧问题单。
+         */
+        ble_adv_start_by_bonding();
+    }
 
     (void)wake_reason;
 }
@@ -409,16 +414,18 @@ void pm_state_transition(pm_state_t new_state)
     switch (old_state) {
         case PM_STATE_STANDBY:
             /*
-             * 无论目标是 WORKING 还是 SLEEP 都完整退出待机:
-             * - 目标 SLEEP 时不恢复的话, pm_clk_off 门控掉的
-             *   TIM1/SPI1/SPI2/USART1 时钟会一直缺到休眠唤醒之后,
-             *   BLE 栈重建时挂死 → 看门狗复位 (实测: 每次休眠后自动重启);
-             * - 进 SLEEP 前需再次暂停 sdk 定时器: WFI 有 pending 定时器
-             *   会被每 8ms 唤醒 (休眠瞬间自动唤醒的根源)。
+             * 目标不是 SLEEP 时恢复工作态连接参数；目标 SLEEP 时只恢复
+             * 外设/时钟/TIM1/SPI1/SPI2/USART1（pm_clk_off 门控掉的时钟必须
+             * 在休眠前恢复，否则唤醒后 BLE 栈挂死→看门狗复位），不恢复
+             * 10ms 连接参数——保持连接休眠继续用待机参数。
+             * 进 SLEEP 前需再次暂停 sdk 定时器: WFI 有 pending 定时器
+             * 会被每 8ms 唤醒 (休眠瞬间自动唤醒的根源)。
              */
-            pm_exit_standby();
             if (new_state == PM_STATE_SLEEP) {
+                pm_standby_exit_for_sleep();
                 sdk_timer_pause();
+            } else {
+                pm_standby_exit();
             }
             break;
         /* 其他状态当前无需特殊退出操作 */
@@ -513,9 +520,10 @@ void pm_notify_disconnected(void)
 {
     PM_LOG("Disconnect notify, curr=%s", pm_state_name(g_pm_state));
 
-    /* 休眠前的主动断连(le_conn_destory): 忽略, 唤醒后由 pm_wakeup_entry 决定去向 */
+    /* 休眠期间链路异常断开(STB 断电/超时): 保持深睡循环,
+     * 唤醒后由 pm_wakeup_entry 按无连接 + 绑定状态走回连/静默 */
     if (g_pm_state == PM_STATE_SLEEP) {
-        PM_LOG("Disconnect during SLEEP (pre-sleep destroy), ignore");
+        PM_LOG("Disconnect during SLEEP, ignore (wakeup decides)");
         return;
     }
 
@@ -618,8 +626,11 @@ void pm_wakeup_entry(void)
      * 第6步将实现具体唤醒源判断逻辑
      */
 
-    /* 根据绑定状态决定去向 */
-    if (pm_has_bonding()) {
+    /* 休眠期间保持的连接仍在 → 直接回工作态 (无需广播回连) */
+    if (ble_gap_get_peer() != NULL) {
+        PM_LOG("Wakeup: connection alive -> WORKING");
+        pm_state_transition(PM_STATE_WORKING);
+    } else if (pm_has_bonding()) {
         PM_LOG("Wakeup: bonded -> RECONNECTING");
         pm_state_transition(PM_STATE_RECONNECTING);
     } else {

@@ -350,6 +350,7 @@ void ble_gap_connected(gap_event_t ev, void *ctx, gap_conn_cmpl_t *arg)
         co_printf("[GAP  ] failed connection ignored\r\n");
         return;
     }
+    /* 休眠期间保持的是已建立连接；入睡前广播竞态产生的新连接直接拒绝 */
     if (pm_state_get() == PM_STATE_SLEEP) {
         le_conn_destory(arg->peer);
         return;

@@ -19,9 +19,10 @@
  *        ↓                         RECONNECTING              SLEEP
  *     WORKING                            │                       │
  *                                   超时无连接              按键/RTC唤醒
- *                                        ↓                  /          \
- *                                     SLEEP          有绑定→RECONNECTING
- *                                                    无绑定→SILENT
+ *                                        ↓                  /     |      \
+ *                                     SLEEP            仍连接→WORKING
+ *                                                     断链有绑定→RECONNECTING
+ *                                                     无绑定→SILENT
  */
 
 #ifndef _PM_STATE_H_
@@ -48,7 +49,7 @@ typedef enum {
     PM_STATE_RECONNECTING = 1,  /* 回连态：不可发现可连接广播，等待已知设备回连 */
     PM_STATE_WORKING      = 2,  /* 工作态：已连接，全功能运行，小连接间隔        */
     PM_STATE_STANDBY      = 3,  /* 待机态：已连接但无业务，大连接间隔省电        */
-    PM_STATE_SLEEP        = 4,  /* 休眠态：无连接无广播，Sleep 模式极低功耗      */
+    PM_STATE_SLEEP        = 4,  /* 休眠态：深睡极低功耗；已连接时保持链路，未连接时不广播 */
     PM_STATE_SILENT       = 5,  /* 静默态：CPU运行无广播，等待组合键触发配对/回连 */
 } pm_state_t;
 
@@ -148,7 +149,7 @@ void pm_state_process(void);
  * @brief  休眠唤醒入口
  * @note   CPU 从 Sleep 模式唤醒后调用（在 main.c 或启动代码中）。
  *         判断唤醒原因（KEYSCAN vs RTC），恢复外设，
- *         并根据绑定状态进入静默态或回连态。
+ *         仍保持连接则回工作态；断链则按绑定状态进入静默态或回连态。
  */
 void pm_wakeup_entry(void);
 

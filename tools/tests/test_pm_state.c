@@ -1,18 +1,22 @@
 #include "mock_merge.h"
 #include "pm_state.c"
-static unsigned bonds,entered,exited,sleeps,resumes,restarts;
+static unsigned bonds,entered,exited,sleeps,resumes,restarts,working_params;
 static unsigned business_pending;
 static bool ir_busy;static uint8_t hb_pending;
+static peer_t conn_peer;
 volatile bool g_pairing_active;
 volatile uint8_t g_audio_pcm_enabled;
 uint8_t peer_bonded_count(void){return bonds;}
+peer_t ble_gap_get_peer(void){return conn_peer;}
+void pm_conn_params_set_working(void){++working_params;}
 bool task_keyscan_ir_busy(void){return ir_busy;}
 uint8_t cat1_modem_is_busy(void){return modem_busy;}
 uint8_t rc_cat1_has_work(void){return modem_busy || business_pending;}
 uint8_t heartbeat_needs_cat1_poll(void){return hb_pending;}
 void pm_standby_enter(void){++entered;}
 void pm_standby_exit(void){++exited;}
-uint8_t pm_sleep_enter(void){++sleeps;pm_notify_disconnected();return 1;}
+void pm_standby_exit_for_sleep(void){++exited;}
+uint8_t pm_sleep_enter(void){++sleeps;if(!conn_peer)pm_notify_disconnected();return 1;}
 void rc_cat1_init(void){}
 void sdk_timer_resume(void){++resumes;}
 void sdk_timer_pause(void){}
@@ -55,6 +59,11 @@ int main(void){
  pm_state_transition(PM_STATE_STANDBY);assert(entered==5);
  g_pairing_active=true;pm_state_transition(PM_STATE_SLEEP);
  assert(sleeps==1&&resumes==1&&restarts==1&&!g_pairing_active&&pm_state_get()==PM_STATE_RECONNECTING);
+ /* 休眠保持连接：唤醒直接回 WORKING 并恢复工作态参数，不重启广播 */
+ pm_notify_connected();assert(pm_state_get()==PM_STATE_WORKING);
+ now_ms+=200000;pm_state_transition(PM_STATE_STANDBY);assert(entered==6);
+ conn_peer=(peer_t)1;pm_state_transition(PM_STATE_SLEEP);
+ assert(sleeps==2&&working_params==1&&restarts==1&&pm_state_get()==PM_STATE_WORKING);
  puts("PM: SILENT/bond sync, IR/OTA/UPG/voice hard guards, CAT1 soft guard bounded then allowed, "
-      "window reset, standby exit before sleep, retained-stack wake and reconnect PASS");
+      "window reset, standby exit before sleep, retained-connection wake, retained-stack reconnect PASS");
  return 0;}

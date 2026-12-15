@@ -57,7 +57,7 @@ void app_sleep_resume_proc(void)  {}
 
 static void pm_led_all_off(void) { CLRLED1; CLRLED2; }
 
-static void pm_conn_params_set_standby(void)
+void pm_conn_params_set_standby(void)
 {
     peer_t peer = ble_gap_get_peer();
     if (peer == NULL) return;
@@ -75,7 +75,7 @@ static void pm_conn_params_set_standby(void)
     le_conn_update(&par);
 }
 
-static void pm_conn_params_set_working(void)
+void pm_conn_params_set_working(void)
 {
     peer_t peer = ble_gap_get_peer();
     if (peer == NULL) return;
@@ -136,16 +136,29 @@ void pm_standby_enter(void)
     }
 }
 
-void pm_standby_exit(void)
+static void pm_standby_exit_common(uint8_t restore_working_params)
 {
     /* 加锁: 工作态下 br_sleep() 只进 IDLE 保证低延迟 */
     br_sleep_lock_acquire();
     /* 恢复 8ms SDK 定时器 (FreeRTOS tick) */
     sdk_timer_resume();
-    pm_conn_params_set_working();
+    if (restore_working_params != 0u) {
+        pm_conn_params_set_working();
+    }
     pm_clk_on();
     /* Restore V1.2 CAT1 PA4/PA5 and IR PB4 AF2 independently. */
     USART1_CAT1_Init();
     irc_init();
     /* CAT1 上电由 rc_cat1_poll 检测 s_pending_tlv 后触发, 此处不再强制上电 */
+}
+
+void pm_standby_exit(void)
+{
+    pm_standby_exit_common(1u);
+}
+
+void pm_standby_exit_for_sleep(void)
+{
+    /* 休眠若保持连接会继续使用待机参数，避免先恢复 10ms 再切回 50ms */
+    pm_standby_exit_common(0u);
 }

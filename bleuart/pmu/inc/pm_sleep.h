@@ -26,8 +26,9 @@ extern "C" {
 extern volatile bool g_pm_sleeping;
 
 /**
- * @brief  Enter Sleep mode (CPU+BLE off, SRAM retained, KEYSCAN+RTC wake)
- * @note   Stops BLE, configures wakeup sources, then calls PWR_EnterSLEEPMode().
+ * @brief  Enter Sleep mode (SRAM retained, KEYSCAN/RTC wake; keeps BLE link if connected)
+ * @note   Applies standby connection parameters when connected, stops advertising,
+ *         shuts down non-essential peripherals, then deep-sleeps via br_sleep() loop.
  *         On wakeup, returns the wake reason.
  * @return Wakeup reason (PM_WAKE_REASON_*)
  */
