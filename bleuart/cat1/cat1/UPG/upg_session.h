@@ -25,6 +25,9 @@
  * **2026-11-28 已恢复设计值 `0u`（30 秒）**：10 分钟会造成很差的体验——APP 只是
  * 订阅了 UPG 的 CCCD 却没走完流程时，会话会把配对/解配组合键、红外发码一起
  * 拦住整整 10 分钟（实测 `[COMBO] ignored: session busy`）。
+ * 2026-12-15 起配对/解配组合键在会话中也照常执行（combo_key.c 先调 upg_session_end()
+ * 收尾会话再断连），会话里只剩用户码切换组合键会被拦，日志仍为
+ * `[COMBO] ignored: session busy`；4G OTA 升级期间四组组合键由 combo_key.c 单独拦截。
  * 会话期间不广播、不发红外、不跑 CAT1 上报，所以这个值只应覆盖一次正常的
  * 读写往返；BLE 断开仍会立即收尾。
  */
@@ -37,6 +40,14 @@
 #else
 #define UPG_SESSION_IDLE_MS   30000u   /**< 30 秒（设计值） */
 #endif
+
+/**
+ * 认证挑战帧重发间隔：每会话只主动发一次（重复发新随机数会让 APP 反复重订阅，
+ * 见实现方案 9.14）。安卓手机可能在 onDescriptorWrite 之前把第一帧丢掉、APP 停在
+ * 扫描页，所以 3 秒内既没收到任何帧、也没等来主机摘要时，把同一帧原样再发一次
+ * （rand 与 hash1 都不变，APP 不会看到第二个随机数）。
+ */
+#define UPG_AUTH_RETRY_MS     3000u
 
 /** 会话态：生命周期与借来的缓冲一致，不占静态 RAM */
 typedef struct {
@@ -55,6 +66,7 @@ typedef struct {
     uint8_t  key_index;        /**< 认证密钥索引 */
     uint8_t  entered;          /**< 独占资源已获取（在任务上下文完成） */
     uint8_t  auth_pending;     /**< 待发起认证（由任务发送，避免在 CCCD 回调中发通知） */
+    uint8_t  auth_retry;       /**< 0=可重发挑战帧（尚未收到任何帧）；1=已重发或已收到帧 */
     /* ---- 键值写入（0x12/0x14/0x13）：回调只置标志，Flash 操作全部在任务上下文 ---- */
     uint8_t  writing;          /**< 写会话进行中 */
     uint8_t  wr_type;          /**< upg_type_t */

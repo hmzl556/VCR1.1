@@ -132,6 +132,11 @@ uint16_t upg_auth_on_host_hash(const uint8_t *hash, uint16_t len, uint8_t *out, 
         out[2] = UPG_AUTH_STATUS_FAIL;
         return 3u;
     }
+#if UPG_AUTH_BYPASS
+    /* 联调临时：不比对主机摘要，一律回「通过」，看 APP 拿到 0x01 后能否继续读 usr1。
+     * 量产必须把 UPG_AUTH_BYPASS 改回 0（见 upg_auth.h 与 docs/暂时改动文档.md）。 */
+    (void)diff; (void)i;
+#else
     for (i = 0u; i < 16u; ++i) {
         diff |= (uint8_t)(hash[i] ^ s->hash1[i]);
     }
@@ -140,6 +145,7 @@ uint16_t upg_auth_on_host_hash(const uint8_t *hash, uint16_t len, uint8_t *out, 
         out[2] = UPG_AUTH_STATUS_FAIL;
         return 3u;
     }
+#endif
     s->auth_state = (uint8_t)UPG_AUTH_WAIT_RC_REQ;
     out[2] = UPG_AUTH_STATUS_PASS;
     return 3u;

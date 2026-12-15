@@ -713,6 +713,7 @@ static void etv_real_case(void)
     etv_key_t k;
     uint16_t id;
 
+    memset(&k, 0, sizeof(k));   /* 下面的纯 burst 表编码不读按键数据，先清零避免未初始化读 */
     store_blob(UPG_ST_IRTV, real_irtv, sizeof(real_irtv));
 
     /* 文件头：spec_version 4、scale 2、两张协议表、27 键（都比演示文件复杂） */
@@ -1358,6 +1359,7 @@ static void err_code_case(void)
 int main(void)
 {
     uint8_t req[11];
+    uint8_t chal[52];
     static const char rel0_expect[] = "idcode:VCR1DEVIDCODE0000000000000000000\n";
 
     upg_proto_init();
@@ -1380,6 +1382,21 @@ int main(void)
     upg_proto_on_link_ready();
     upg_proto_poll();
     assert(s_cap_n == 0u);
+
+    /* 1c) 安卓手机可能在 onDescriptorWrite 之前把这一帧丢掉、APP 停在扫描页：
+     * 3 秒内没收到任何帧时把同一帧原样重发一次（rand 不变），且只重发一次。 */
+    memcpy(chal, s_cap[0], sizeof(chal));
+    s_cap_n = 0u;
+    s_now += (UPG_AUTH_RETRY_MS - 1u);
+    upg_proto_poll();
+    assert(s_cap_n == 0u);                 /* 差 1 ms 不重发 */
+    s_now += 1u;
+    upg_proto_poll();
+    assert(s_cap_n == 1u && s_cap_len[0] == 52u);
+    assert(memcmp(s_cap[0], chal, sizeof(chal)) == 0);   /* 同一 rand，不是新挑战 */
+    s_now += (UPG_AUTH_RETRY_MS + 1000u);
+    upg_proto_poll();
+    assert(s_cap_n == 1u);                 /* 只重发一次 */
 
     /* 2) 读 rel0：立刻回 FA 11，总长 40 */
     s_cap_n = 0u;
@@ -1406,6 +1423,12 @@ int main(void)
     /* 5) 终止后不再有输出 */
     upg_proto_poll();
     assert(s_cap_n == 3u);
+
+    /* 5b) 期间收到过帧（第 2 步的读请求）就不再重发挑战：io 已被那一帧覆盖 */
+    s_cap_n = 0u;
+    s_now += (UPG_AUTH_RETRY_MS + 500u);
+    upg_proto_poll();
+    assert(s_cap_n == 0u);
 
     /* 6) 读 usr1：总长 72，正文（跳过 4 字节帧头后的 2B CRC + 2B 长度）以 fw:02020000 开头 */
     s_cap_n = 0u;
@@ -1588,7 +1611,7 @@ int main(void)
     /* ================= P3.2：PW/BP 波形 ================= */
     encode_case();
 
-    puts("UPG flow: subscribe sends one auth challenge (repeat suppressed), rel0 total=40 + 44B packet + terminator, "
+    puts("UPG flow: subscribe sends one auth challenge (repeat suppressed, same frame resent once after 3s without any frame), rel0 total=40 + 44B packet + terminator, "
          "usr1 total=72 with body len 68, retry keeps seq, irtv->F2, "
          "disconnect restores adv, OTA takeover keeps adv untouched, "
          "read after idle timeout still delivers, "

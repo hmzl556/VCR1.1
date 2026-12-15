@@ -10,6 +10,20 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/** 启动主机认证请求帧长度：FA 20 状态 key_index rand[16] idcode[32] */
+#define UPG_AUTH_CHALLENGE_LEN  52u
+
+/**
+ * 联调临时开关：1 = 收到主机摘要（F9 20）不做 MD5 比对，一律回「通过」（FA 20 01）。
+ * 用途：还没拿到正式 idcode/key 时，先看安卓「通用遥控」APP 认证通过后能否继续读 usr1、
+ *       会不会再发 F9 21（第二步反向认证）。**量产值必须 0**（见 docs/暂时改动文档.md 1.2）。
+ * 2026-12-16 实测：绕过第一步后 APP 仍会做第二步（F9 21）并校验我们的摘要，
+ * 用 dev key 算的摘要被拒（`auth rc rejected (state=4)`）→ 已改回 0，等待正式 key。
+ */
+#ifndef UPG_AUTH_BYPASS
+#define UPG_AUTH_BYPASS  0u
+#endif
+
 typedef enum {
     UPG_AUTH_IDLE = 0,         /**< 未开始 */
     UPG_AUTH_WAIT_HOST_HASH,   /**< 已发 rand1，等主机回 hash */

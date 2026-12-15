@@ -112,6 +112,25 @@ int main(void){unsigned i;unsigned tv=(1u<<7)|(1u<<23),stb=tv;
   combo_key_init();upg_busy_mock=1;scan(330000,(1u<<10)|(1u<<18));
   scan(333000,(1u<<10)|(1u<<18));assert(switch_calls==before+2);upg_busy_mock=0;scan(333010,0);
  }
+ /* 键值下载会话（upg_session）期间配对/解配照常执行：先收尾会话，再清绑定断连。 */
+ {unsigned before=pair_calls,clear=bond_clears,adv=adv_pair_calls,end0=upg_end_mock;
+  combo_key_init();upg_busy_mock=1;scan(340000,tv);scan(343000,tv);
+  assert(pair_calls==before+1&&bond_clears==clear+1&&adv_pair_calls==adv+1);
+  assert(upg_end_mock==end0+1&&upg_busy_mock==0u);scan(343010,0);
+  {unsigned b2=bond_clears,e2=upg_end_mock;
+   combo_key_init();connected=true;pm_value=PM_STATE_WORKING;upg_busy_mock=1;
+   scan(350000,unpair);scan(353000,unpair);
+   assert(bond_clears==b2+1&&combo_key_unpair_in_progress());
+   assert(upg_end_mock==e2+1&&upg_busy_mock==0u);
+   connected=false;scan(355000,unpair);assert(pm_value==PM_STATE_SLEEP);
+   scan(355010,0);assert(combo_key_is_idle());}
+  /* OTA 升级期间仍然全拦（含配对/解配），且不动会话。 */
+  {unsigned p=pair_calls,c=bond_clears,e=upg_end_mock;
+   combo_key_init();ota_busy=1;scan(360000,tv);scan(363000,tv);scan(363010,0);
+   combo_key_init();connected=true;scan(370000,unpair);scan(373000,unpair);scan(373010,0);
+   assert(pair_calls==p&&bond_clears==c&&upg_end_mock==e&&!combo_key_unpair_in_progress());
+   ota_busy=0;}
+ }
  /* Previous aliases (K12 partner, left key, old user-code pairs) no longer execute. */
  {unsigned before=pair_calls,clear=bond_clears,sw=switch_calls,n;
   unsigned old[5]={(1u<<7)|(1u<<12),(1u<<19)|(1u<<12),
@@ -119,4 +138,4 @@ int main(void){unsigned i;unsigned tv=(1u<<7)|(1u<<23),stb=tv;
   for(n=0;n<5;n++){combo_key_init();scan(280000+n*5000,old[n]);scan(283000+n*5000,old[n]);scan(283010+n*5000,0);}
   assert(pair_calls==before&&bond_clears==clear&&switch_calls==sw);
  }
- puts("combo: K7+K23 STB pair/RC6, K19+K23 unpair, K10+K13/K10+K18 3s user-code switch with slow2/fast3 LED, five obsolete aliases disabled; 100ms release filter/dropout/repress/threshold/wrap; IR target, one action per hold, all user-switch aliases disabled, triple-key exclusion, OTA release latch PASS");return 0;}
+ puts("combo: K7+K23 STB pair/RC6, K19+K23 unpair, K10+K13/K10+K18 3s user-code switch with slow2/fast3 LED, five obsolete aliases disabled; 100ms release filter/dropout/repress/threshold/wrap; IR target, one action per hold, all user-switch aliases disabled, triple-key exclusion, OTA release latch, pair/unpair allowed during UPG session PASS");return 0;}

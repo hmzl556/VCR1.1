@@ -76,9 +76,10 @@ static uint8_t s_err_code;
  * 一包一行，完整键值下载约 146 行、累计约 0.5 秒串口时间（115200 逐字符忙等）。
  * 0=关闭；联调核对 APP 交互顺序时临时改 1。
  * 与 UPG_DEBUG_DUMP 独立：后者打整帧 hex，开销大得多。
+ * 2026-12-15 临时 =1：安卓 APP 订阅后只发了一帧（没有 read/write），需要看它的 op。
  */
 #ifndef UPG_PKT_LOG
-#define UPG_PKT_LOG  0u
+#define UPG_PKT_LOG  1u
 #endif
 
 #if UPG_DEBUG_DUMP
@@ -220,6 +221,8 @@ static void start_auth(void)
     n = upg_auth_start(ws->io, UPG_IO_MAX);
     if (n != 0u) {
         if (ble_upg_notify(ws->io, n)) {
+            ws->st.auth_retry = 0u;      /* 尚未收到任何帧：允许 3 秒后原样重发一次 */
+            upg_session_touch();
             co_printf("[UPG ] auth start sent (%u)\r\n", (unsigned)n);
         } else {
             /* 没发出去（CCCD 尚未生效 / ATT 无空闲缓冲 / Write Response 未发出，
@@ -228,6 +231,31 @@ static void start_auth(void)
             upg_auth_reset();
             co_printf("[UPG ] auth start NOTIFY FAILED (%u)\r\n", (unsigned)n);
         }
+    }
+}
+
+/**
+ * @brief  认证挑战帧重发兜底（见 UPG_AUTH_RETRY_MS 注释）
+ * @note   只重发同一帧（io 里原样 52 字节，rand 与 hash1 都不变），只重发一次；
+ *         期间收到任何帧都会把 auth_retry 置 1（此时 io 已被那一帧覆盖）。
+ */
+static void poll_auth_retry(void)
+{
+    upg_ws_t *ws = upg_ws();
+
+    if (ws == NULL || ws->st.auth_retry != 0u) {
+        return;
+    }
+    if (ws->st.auth_state != (uint8_t)UPG_AUTH_WAIT_HOST_HASH) {
+        return;
+    }
+    if ((uint32_t)(app_now_ms() - ws->st.last_ms) < UPG_AUTH_RETRY_MS) {
+        return;
+    }
+    ws->st.auth_retry = 1u;
+    if (ble_upg_notify(ws->io, UPG_AUTH_CHALLENGE_LEN)) {
+        upg_session_touch();
+        co_printf("[UPG ] auth start resent (%u)\r\n", (unsigned)UPG_AUTH_CHALLENGE_LEN);
     }
 }
 
@@ -565,6 +593,8 @@ void upg_proto_on_frame(const uint8_t *data, uint16_t len)
     if (ws == NULL) {
         return;
     }
+    /* 收到任何帧后 io 已被这一帧覆盖，不能再拿它重发认证挑战 */
+    ws->st.auth_retry = 1u;
 
     op = data[1];
     if (UPG_PKT_LOG != 0u) {
@@ -600,19 +630,29 @@ void upg_proto_on_frame(const uint8_t *data, uint16_t len)
         break;
     case UPG_OP_AUTH_HOST:
         if (len < 18u) {
+            co_printf("[UPG ] auth host hash ignored: len=%u\r\n", (unsigned)len);
             break;
         }
         out_len = upg_auth_on_host_hash(data + 2, (uint16_t)(len - 2u), ws->io, UPG_IO_MAX);
         if (out_len != 0u) {
+            /* 规范 E.1.2：遥控器→主机 FA 20 01(通过)/02(失败)。原实现静默，
+             * 安卓 APP 认证失败后直接停住、日志里看不出原因，这里补一行。 */
+            co_printf("[UPG ] auth host hash %s (len=%u status=0x%02X)\r\n",
+                      (upg_auth_state() == UPG_AUTH_WAIT_RC_REQ) ? "OK" : "FAIL",
+                      (unsigned)len, (unsigned)ws->io[2]);
             (void)ble_upg_notify(ws->io, out_len);
         }
         break;
     case UPG_OP_AUTH_RC:
         out_len = upg_auth_on_rc_request(data, len, ws->io, UPG_IO_MAX);
         if (out_len != 0u) {
+            co_printf("[UPG ] auth rc challenge answered (len=%u)\r\n", (unsigned)len);
             (void)ble_upg_notify(ws->io, out_len);
         } else if (upg_auth_is_done()) {
             co_printf("[UPG ] auth done\r\n");
+        } else {
+            co_printf("[UPG ] auth rc rejected (len=%u state=%u)\r\n",
+                      (unsigned)len, (unsigned)upg_auth_state());
         }
         break;
     case UPG_OP_WRITE_CFG:
@@ -796,6 +836,7 @@ void upg_proto_poll(void)
     }
     poll_write();
     poll_read();
+    poll_auth_retry();
 
     /* 本轮读写已收尾：在任务上下文关闭会话（GATT 回调不能停广播/归还工作区），
      * 使按键、红外、HID 立即恢复。下一个文件由 0x12 重新 begin，不受影响。 */

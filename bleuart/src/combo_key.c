@@ -5,6 +5,8 @@
  *          Volume+ & HOME switches STB user code, Volume+ & MENU switches TV user code.
  *          Trigger once until release, with slow-2 / fast-3 LED feedback.
  *          Factory reset and learning are mutually exclusive in task_keyscan.
+ *          4G OTA 升级期间四组组合键都不执行；键值下载会话（upg_session）期间配对/解配
+ *          照常执行（先收尾会话再清绑定断连），只拦用户码切换。
  */
 
 #include "combo_key.h"
@@ -14,7 +16,7 @@
 #include "ble_adv.h"          /* ble_adv_start_pairing */
 #include "pm_state.h"         /* pm_state_transition, PM_STATE_PAIRING, PM_STATE_SLEEP */
 #include "udp_ota.h"
-#include "upg_session.h"      /* upg_session_busy — 键值下载会话期间不执行配对副作用 */
+#include "upg_session.h"      /* upg_session_busy/end — 键值下载会话期间只拦用户码切换 */
 #include "userhard.h"         /* SETLED1, CLRLED1 */
 #include "co_printf.h"
 #include "ir_key_map.h"       /* ir_send_pair_code, ir_user_switch_stb/tv */
@@ -268,11 +270,24 @@ void combo_key_process(uint32_t now_ms, const uint32_t hw_snapshot[5])
             }
             c->flags &= (uint8_t)~COMBO_FLAG_RELEASE_PENDING;
             if ((now_ms - c->state_ts_ms) >= COMBO_KEY_HOLD_MS) {
-                /* OTA/键值下载会话期间保留组合键检测，但不执行配对/解配副作用 */
-                if (udp_ota_session_busy() != 0u || upg_session_busy()) {
+                /* 4G OTA 升级期间一律不执行组合键 */
+                if (udp_ota_session_busy() != 0u) {
+                    co_printf("[COMBO] ignored: OTA busy\r\n");
+                    c->state = COMBO_WAIT_RELEASE;
+                    break;
+                }
+                /* 键值下载会话期间：配对/解配照常执行（两者都会立即断连），只拦住
+                 * 不改连接的 RAM 用户码切换 */
+                if (upg_session_busy() &&
+                    (c->action == COMBO_ACT_USER_STB || c->action == COMBO_ACT_USER_TV)) {
                     co_printf("[COMBO] ignored: session busy\r\n");
                     c->state = COMBO_WAIT_RELEASE;
                     break;
+                }
+                /* 配对/解配都要立刻断连，下载会话先在这里收尾：否则清绑定后的
+                 * RC6 配对码（ir_key_map）和 PM 状态切换都会被 upg_session_busy() 挡住 */
+                if (upg_session_busy()) {
+                    upg_session_end();
                 }
                 /* 3s 到 → 按动作类型分发 */
                 switch (c->action) {
