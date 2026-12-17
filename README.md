@@ -443,3 +443,27 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 上板实测（2026-12-17 20:30，**接机顶盒**，连按 28 次）：**机顶盒能识别出文字** → 机顶盒侧按多帧解析 OK。合计 `submit=22839 drop=147`（gap 57 + heap 90）→ **丢帧率 0.64%**；28 次里 25 次 `heap=0`，只有 3 次碰到堆保护（20:30 那次 heap=18、20:31:20 那次 heap=63、20:31:32 那次 heap=9，最差一次 13.0%），对应 30 条 `malloc fail`（每条 = `heap_can_alloc(1024)` 探针失败，丢一整包 3 帧，90 帧 ÷ 3 = 30 ✓）；每次结束 `maxblk=2048`、`err=0`，没有崩溃。
 
 ⚠ 量产前仍需客户确认：接收端（机顶盒 / 「通用遥控」APP）必须按多帧解析，**否则会"整段没声音"**。已挂在 `docs/待客户确认事项.md` Q19；机顶盒实测已能识别（初步佐证支持多帧），等客户正式确认再量产。
+
+### 2026-12-17 键值下载：安卓 APP 0x14 连发被判包序错（错误码 5）→ 改为收到当次落盘
+
+安卓「通用遥控」APP 首次走到下载页（内置密钥让认证通过：`auth host hash OK` → `read ready total=72`），
+但每个文件都失败：`write ready, total=501` 后立刻 `bad data pkt seq=1 exp=0` → `error code 5` →
+后面每包 `bad data pkt seq=N exp=1` → `write rejected crc2=… crc1=…`（crc1 正确）。连续 11 次写入全如此。
+
+根因：`on_downlink_data()` 只置 `wr_pkt_ready`，`wr_expect++` 与回 0x18 在任务上下文 `poll_write()` 里做；
+**安卓 APP 不等 0x18** 就在同一批 BLE 事件里连发多包 0x14（日志一批 2~4 包），这些写回调在
+`cs_schedule()` 里一次派发完，`upg_proto_poll()` 还没跑到 → 第 2 包起 `wr_expect` 仍是 0 → 判包序错、
+不回 0x18 → 整轮作废。iPhone 等回执再发的 APP 撞不到（所以 11-28 实测全过）；客户现场「卡 92%」同源。
+
+改法（`bleuart/cat1/cat1/UPG/upg_proto.c`）：新增 `store_downlink_pkt()`，`on_downlink_data()` 校验通过后
+**当次**就「写 Flash → 累计 CRC2 → `wr_expect++` → 回 0x18 → 收满发 `FA 14 00 00`」；`poll_write()` 删掉原
+「一包数据」段（只留 0x12 擦扇区/压实、0x13 提交）。单包 64 B 写 + 读回约 1~2 ms，`GLOBAL_INT_DISABLE`
+只在 Qflash 内部；`upg_session.h` 删掉 `wr_pkt_ready` 字段并同步注释。详见
+`docs/GYT407按键键值下载-本固件实现方案.md` 9.20。
+
+测试：`tools/tests/test_upg_flow.c` 新增 17b「两包 0x14 中间不 poll 连发」用例（旧实现下失败，已负向验证）；
+11 套 Python 测试 + `check_static.py` 12 条基线全过；编译 0 error 0 warning，`ble.bin` 221060 字节
+SHA256 `47CB161B24552931721DB501DD6E0EC0D1714FE795B3ABD74E67B6DDFC74852B`。
+**上板实测（2026-12-17 21:02~21:07，安卓 APP）通过**：10 个会话 34 次写入（17782 B，多品牌）全部
+`write commit crc2=… crc1=…` 相等，`bad data pkt` / `write rejected` / `error code` 全 0，
+`rx op=0x14` 292 包与预期包数一致，APP 显示下载成功。

@@ -67,11 +67,12 @@ typedef struct {
     uint8_t  entered;          /**< 独占资源已获取（在任务上下文完成） */
     uint8_t  auth_pending;     /**< 待发起认证（由任务发送，避免在 CCCD 回调中发通知） */
     uint8_t  auth_retry;       /**< 0=可重发挑战帧（尚未收到任何帧）；1=已重发或已收到帧 */
-    /* ---- 键值写入（0x12/0x14/0x13）：回调只置标志，Flash 操作全部在任务上下文 ---- */
+    /* ---- 键值写入（0x12/0x14/0x13）----
+     * 0x12 的擦扇区/压实、0x13 的提交 置标志，由任务上下文 poll_write 完成；
+     * 0x14 下行数据包在收到当次就落盘并回 0x18（安卓 APP 同批连发多包，等不得轮询）。 */
     uint8_t  writing;          /**< 写会话进行中 */
     uint8_t  wr_type;          /**< upg_type_t */
     uint8_t  wr_expect;        /**< 期望的下一个包序号 */
-    uint8_t  wr_pkt_ready;     /**< 已收到一包待落盘（数据在 io 里） */
     uint8_t  wr_start;         /**< 已收到启动写请求，待擦扇区/压实 */
     uint8_t  wr_abort;         /**< 已收到终止读写请求，待提交或回滚 */
     uint8_t  flag_pending;     /**< 待写入升级标志（擦扇区在任务上下文） */

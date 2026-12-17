@@ -6,8 +6,11 @@
  * P2：键值写入链路（0x12 启动写 / 0x14 下行数据 / 0x18 回执 / FA 14 00 00 接收完毕 /
  *     0x13 终止 + CRC16 双向比对），数据经 upg_store 落 A/B 覆盖层。
  *
- * 约定：GATT 回调里只解析参数与置标志，**所有 Flash 操作都在任务上下文**
- * （upg_proto_poll → poll_write），与现有 OTA / 学习波形一致。
+ * 约定：GATT 回调里只解析参数与置标志，**耗时的 Flash 操作（0x12 擦扇区/压实、
+ * 0x13 提交）都在任务上下文**（upg_proto_poll → poll_write）。唯一例外是 0x14
+ * 下行数据包：**收到当次就落盘并回 0x18**（见 store_downlink_pkt）——安卓 APP 会在
+ * 一个 BLE 事件批里连发多包、不等回执，若等任务轮询才推进包序，同批第 2 包起全被判
+ * 包序错（2026-12-17 实测）。
  * 全部状态放在借来的会话工作区（upg_ws_t.st），不占静态 RAM。
  */
 #include "upg_proto.h"
@@ -449,7 +452,51 @@ static void on_write_cfg(const uint8_t *f, uint16_t len)
     send_result(UPG_OP_WRITE_CFG, UPG_RES_OK);
 }
 
-/** @brief 下行数据响应：FA 18 seq len（P1 不落盘，仅回执避免主机重发） */
+/** @brief 落盘一包已通过校验的下行数据并回执（写 Flash → 累计 CRC2 → 0x18 → 收满发 FA 14）
+ *  @note  **必须在收到 0x14 当次做完，不能等任务轮询**：安卓 APP 会在一个 BLE 事件批里
+ *         连发多包 0x14（不等 0x18），旧实现要等下一轮 upg_proto_poll 才推进 wr_expect，
+ *         同批第 2 包起全部被判成「包序错」（错误码 5），后面每一包都对不上 → 终止时
+ *         CRC2 ≠ CRC1 → APP 报「写入失败」（2026-12-17 安卓实测，复现客户 92% 卡死）。
+ *         单包只写 64 B：Qflash_Write + 回读约 1~2 ms（GLOBAL_INT_DISABLE 只在 Qflash
+ *         调用内部），与同路径的日志打印同量级；擦扇区/压实（0x12）与提交（0x13）仍留在
+ *         任务上下文 poll_write。
+ *         返回后包数据已写入 Flash，调用方（ws->io）可被下一帧覆盖。 */
+static void store_downlink_pkt(upg_state_t *s, const uint8_t *f)
+{
+    uint8_t seq = f[2];
+    uint8_t n = f[3];
+    uint8_t ack[4];
+
+    if (!upg_store_write(&s->wo, f + 4u, n)) {
+        co_printf("[UPG ] store write fail\r\n");
+        upg_note_error(UPG_ERR_STORE_WRITE);
+        upg_store_abort(&s->wo);
+        s->writing = 0u;
+        return;
+    }
+    s->wr_crc = upg_crc16(f + 4u, n, s->wr_crc);
+    s->wr_expect++;
+
+    ack[0] = UPG_CMD_RC;
+    ack[1] = UPG_OP_DOWN_ACK;
+    ack[2] = seq;
+    ack[3] = n;
+    (void)ble_upg_notify(ack, sizeof(ack));
+
+    if (s->wo.written >= s->wr_len) {
+        /* 数据传输完毕：由遥控器主动通知（E.3.4 g），等主机发 0x13 */
+        uint8_t done[4];
+
+        done[0] = UPG_CMD_RC;
+        done[1] = UPG_OP_WRITE_DATA;
+        done[2] = 0u;
+        done[3] = 0u;
+        (void)ble_upg_notify(done, sizeof(done));
+        co_printf("[UPG ] rx %u bytes done, wait abort\r\n", (unsigned)s->wo.written);
+    }
+}
+
+/** @brief 下行数据响应：FA 18 seq len（校验通过即刻落盘并回执，见 store_downlink_pkt） */
 static void on_downlink_data(const uint8_t *f, uint16_t len)
 {
     upg_state_t *s = proto_st();
@@ -476,8 +523,7 @@ static void on_downlink_data(const uint8_t *f, uint16_t len)
         (void)ble_upg_notify(ack, sizeof(ack));
         return;
     }
-    /* 包序/长度/越界校验通过后只置标志；落盘与回执都在任务上下文，
-     * 数据此刻就留在 ws->io 里，主机在收到 0x18 前不会发下一包 */
+    /* 包序/长度/越界校验：不通过只记包序错（同步回不了 0x18），等主机最后 0x13 收尾 */
     if (f[2] != s->wr_expect || f[3] == 0u || len < (uint16_t)(4u + (uint16_t)f[3])
         || ((uint32_t)s->wo.written + (uint16_t)f[3]) > (uint32_t)s->wr_len) {
         co_printf("[UPG ] bad data pkt seq=%u exp=%u len=%u/%u\r\n",
@@ -486,7 +532,7 @@ static void on_downlink_data(const uint8_t *f, uint16_t len)
         upg_note_error(UPG_ERR_PKT_SEQ);
         return;
     }
-    s->wr_pkt_ready = 1u;
+    store_downlink_pkt(s, f);
 }
 
 /** @brief 启动写：只校验参数并记录，擦扇区/压实留到任务上下文
@@ -665,8 +711,10 @@ void upg_proto_on_frame(const uint8_t *data, uint16_t len)
 }
 
 /**
- * @brief 任务上下文推进写入：擦扇区/压实 → 回 FA 12；落盘 + 回执；提交或回滚
- * @note  Flash 操作绝不能放在 GATT 回调里（擦扇区几十毫秒会打乱连接间隔）
+ * @brief 任务上下文推进写入：擦扇区/压实 → 回 FA 12；提交或回滚
+ * @note  擦扇区、压实、提交这些几十毫秒的 Flash 操作只能在任务上下文做（放 GATT
+ *        回调里会打乱连接间隔）；单包 64 B 的 0x14 落盘是唯一例外，见
+ *        store_downlink_pkt()。
  */
 static void poll_write(void)
 {
@@ -732,45 +780,8 @@ static void poll_write(void)
         return;
     }
 
-    /* 2) 一包数据：落盘 → 累计 CRC2 → 回 0x18 → 收满则发 FA 14 00 00 */
-    if (s->wr_pkt_ready != 0u && s->writing != 0u) {
-        uint8_t seq = ws->io[2];
-        uint8_t n = ws->io[3];
-        uint8_t ack[4];
-
-        s->wr_pkt_ready = 0u;
-        if (!upg_store_write(&s->wo, ws->io + 4u, n)) {
-            co_printf("[UPG ] store write fail\r\n");
-            upg_note_error(UPG_ERR_STORE_WRITE);
-            upg_store_abort(&s->wo);
-            s->writing = 0u;
-            return;
-        }
-        s->wr_crc = upg_crc16(ws->io + 4u, n, s->wr_crc);
-
-        s->wr_expect++;
-
-        ack[0] = UPG_CMD_RC;
-        ack[1] = UPG_OP_DOWN_ACK;
-        ack[2] = seq;
-        ack[3] = n;
-        (void)ble_upg_notify(ack, sizeof(ack));
-
-        if (s->wo.written >= s->wr_len) {
-            /* 数据传输完毕：由遥控器主动通知（E.3.4 g），等主机发 0x13 */
-            uint8_t done[4];
-
-            done[0] = UPG_CMD_RC;
-            done[1] = UPG_OP_WRITE_DATA;
-            done[2] = 0u;
-            done[3] = 0u;
-            (void)ble_upg_notify(done, sizeof(done));
-            co_printf("[UPG ] rx %u bytes done, wait abort\r\n", (unsigned)s->wo.written);
-        }
-        return;
-    }
-
-    /* 3) 终止读写：比对 CRC1/CRC2，一致才提交 */
+    /* 2) 终止读写：比对 CRC1/CRC2，一致才提交
+     *     （0x14 数据包已在收到当次由 store_downlink_pkt 落盘并回执，不在这里处理） */
     if (s->wr_abort == UPG_WR_ABORT_COMMIT) {
         bool crc_match = (s->wo.written == s->wr_len) && (s->wr_crc == s->wr_crc1);
         bool ok = crc_match;

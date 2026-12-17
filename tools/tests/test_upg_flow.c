@@ -1177,6 +1177,55 @@ static void hardening_case(void)
     n = upg_store_load(UPG_ST_IRTV, out, sizeof(out));
     assert(n == 200u && memcmp(out, blob, 200u) == 0);
 
+    /* 17b) 2026-12-17 安卓实测：0x14 会在同一批 BLE 事件里连发多包，中间没有任务
+     *      轮询。deliver 之间不调 upg_proto_poll()，两包都必须收下并各回 0x18；
+     *      旧实现（wr_expect 只在轮询里推进）第 2 包起被判包序错 → 错误码 5。 */
+    {
+        uint8_t blob2[200];
+        uint16_t crc = 0u;
+
+        for (i = 0u; i < sizeof(blob2); ++i) {
+            blob2[i] = (uint8_t)(i * 7u + 3u);
+        }
+        s_cap_n = 0u;
+        task_keyscan_upg_err_stub = 0xFFu;
+        build_write_start(req, 64u, "irstb", 200u);
+        deliver(req, 19u);
+        upg_proto_poll();
+        assert(s_cap_n == 1u && s_cap[0][1] == 0x12u && s_cap[0][2] == 0x00u);
+        assert(task_keyscan_upg_err_stub == 0u);      /* 新写开始即清零 */
+
+        s_cap_n = 0u;
+        pkt[0] = 0xF9u; pkt[1] = 0x14u; pkt[2] = 0u; pkt[3] = 64u;
+        memcpy(pkt + 4, blob2, 64u);
+        deliver(pkt, 4u + 64u);                  /* 第 0 包：不 poll */
+        pkt[2] = 1u;
+        memcpy(pkt + 4, blob2 + 64, 64u);
+        deliver(pkt, 4u + 64u);                  /* 第 1 包紧跟着来：不 poll */
+        assert(s_cap_n == 2u);                   /* 两包各回了一帧 0x18 */
+        assert(s_cap[0][1] == 0x18u && s_cap[0][2] == 0u);
+        assert(s_cap[1][1] == 0x18u && s_cap[1][2] == 1u);
+        assert(task_keyscan_upg_err_stub == 0u);      /* 没有触发包序错 */
+
+        pkt[2] = 2u; pkt[3] = 72u;
+        memcpy(pkt + 4, blob2 + 128, 72u);
+        deliver(pkt, 4u + 72u);                  /* 最后一包：0x18 + FA 14 00 00 */
+        assert(s_cap_n == 4u);
+        assert(s_cap[2][1] == 0x18u && s_cap[2][2] == 2u);
+        assert(s_cap[3][0] == 0xFAu && s_cap[3][1] == 0x14u
+               && s_cap[3][2] == 0u && s_cap[3][3] == 0u);
+
+        crc = upg_crc16(blob2, 200u, crc);
+        req[0] = 0xF9u; req[1] = 0x13u;
+        req[2] = (uint8_t)(crc >> 8); req[3] = (uint8_t)crc;
+        s_cap_n = 0u;
+        deliver(req, 4u);
+        upg_proto_poll();
+        assert(s_cap_n == 1u && s_cap[0][1] == 0x13u && s_cap[0][2] == 0x00u);
+        n = upg_store_load(UPG_ST_IRSTB, out, sizeof(out));
+        assert(n == 200u && memcmp(out, blob2, 200u) == 0);
+    }
+
     /* 18) A3：Flash 写后回读不一致必须立刻失败（这里用只写不生效的桩模拟磨损扇区） */
     assert(upg_store_erase_all());
     {
