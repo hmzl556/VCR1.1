@@ -17,10 +17,12 @@ typedef void *peer_t;typedef void *gatt_chr_t;typedef int gatt_rst_t;
  for name in ["cs_core.h","co_printf.h","gmem.h"]:(p/name).write_text("")
  code=r'''#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <assert.h>
 #include <stdio.h>
 static uint32_t mask,now,notify_count,indicate_count,alloc_count;
 static unsigned fail;static size_t probed;
+static uint16_t last_len;static uint8_t last_val[300];
 static uint8_t bleConnectOk=0xa6,bleSendEn=0xa6;
 static void *dtss_peer=(void*)1,*dtss_chr=(void*)2;
 static uint32_t app_now_ms(void){return now;}
@@ -29,8 +31,8 @@ static void __disable_irq(void){mask=1;}
 static void __set_PRIMASK(uint32_t m){mask=m;}
 static void *mock_malloc(size_t n){assert(mask==1);++alloc_count;probed=n;return fail?NULL:malloc(n);}
 static void mock_free(void *v){assert(mask==1);free(v);}
-static int gatts_chr_val_notif(void *p,void *c,uint8_t *v,uint16_t n){assert(mask==1&&p&&c&&v&&n);++notify_count;return 0;}
-static int gatts_chr_val_indicate(void *p,void *c,uint8_t *v,uint16_t n){assert(mask==1&&p&&c&&v&&n);++indicate_count;return 0;}
+static int gatts_chr_val_notif(void *p,void *c,uint8_t *v,uint16_t n){assert(mask==1&&p&&c&&v&&n);++notify_count;last_len=n;if(n<=sizeof(last_val))memcpy(last_val,v,n);return 0;}
+static int gatts_chr_val_indicate(void *p,void *c,uint8_t *v,uint16_t n){assert(mask==1&&p&&c&&v&&n);++indicate_count;last_len=n;if(n<=sizeof(last_val))memcpy(last_val,v,n);return 0;}
 #define malloc mock_malloc
 #define free mock_free
 #define co_printf(...) ((void)0)
@@ -46,30 +48,68 @@ int main(void){
  mask=1;assert(app_gatt_notify(dtss_peer,dtss_chr,data,64)==17&&mask==1);mask=0;fail=0;
  assert(app_gatt_indicate(dtss_peer,dtss_chr,data,64)==0&&indicate_count==1&&!mask);
  bleResetVoiceSbcSeq();bleSendEn=0;bleSendVoiceSbcFrame(data,64);assert(s_voice_no_link==1&&!notify_count);
- bleSendEn=0xa6;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==1&&notify_count==1);
+ bleSendEn=0xa6;
+ /* Multi-frame packet: the first N-1 frames only fill the batch, the N-th submits one
+    8+N*frame_len notification whose header SN/TS is the first frame of the batch. */
+ { uint8_t f[3][68];unsigned i;for(i=0;i<68;i++){f[0][i]=0xA0;f[1][i]=0xA1;f[2][i]=0xA2;}
+   bleResetVoiceSbcSeq();now=100;
+   bleSendVoiceSbcFrame(f[0],68);assert(!s_voice_submitted&&!notify_count);
+   now=108;bleSendVoiceSbcFrame(f[1],68);assert(!s_voice_submitted&&!notify_count);
+   now=116;bleSendVoiceSbcFrame(f[2],68);
+   assert(s_voice_submitted==3&&notify_count==1&&last_len==(uint16_t)(8+3*68));
+   assert(last_val[3]==0&&last_val[7]==0);
+   assert(last_val[8]==0xA0&&last_val[8+68]==0xA1&&last_val[8+136]==0xA2);
+   now=124;bleSendVoiceSbcFrame(f[0],68);now=132;bleSendVoiceSbcFrame(f[0],68);
+   now=140;bleSendVoiceSbcFrame(f[0],68);
+   assert(notify_count==2&&s_voice_submitted==6&&last_val[3]==3&&last_val[7]==24);
+   /* A frame dropped by the bucket must flush the partial batch first, otherwise the
+      dropped SN would sit inside the packet and the receiver's SN+1 walk would be off. */
+   now=148;bleSendVoiceSbcFrame(f[0],68);
+   bleSendVoiceSbcFrame(f[1],68);
+   assert(s_voice_drop_gap==1&&s_voice_dropped==1&&s_voice_submitted==7&&notify_count==3);
+   assert(last_len==(uint16_t)(8+68)&&last_val[3]==6&&last_val[7]==48);
+   now=156;bleSendVoiceSbcFrame(f[2],68);now=164;bleSendVoiceSbcFrame(f[2],68);
+   now=172;bleSendVoiceSbcFrame(f[2],68);
+   assert(notify_count==4&&s_voice_submitted==10&&last_val[3]==8&&last_val[7]==64);
+ }
  for(n=0;n<100;n++)bleSendVoiceSbcFrame(data,64);
- assert(s_voice_submitted==1&&s_voice_dropped==100&&g_voice_sbc_ts==808);
- assert(s_voice_drop_gap==100&&!s_voice_drop_heap&&!s_voice_drop_err);
- now=8;fail=1;bleSendVoiceSbcFrame(data,64);assert(s_voice_dropped==101&&s_voice_last_error==17&&notify_count==1);
- assert(s_voice_drop_err==1&&s_voice_drop_gap==100);
- now=16;fail=0;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==2&&notify_count==2);
- /* Heap guard: low on heap -> frame dropped before SDK entry, seq/ts still advance. */
- bleResetVoiceSbcSeq();now=100;heap_free_mock=512;bleSendVoiceSbcFrame(data,64);
- assert(!s_voice_submitted&&s_voice_dropped==1&&s_voice_drop_heap==1&&notify_count==2&&g_voice_sbc_ts==8);
- now=108;bleSendVoiceSbcFrame(data,64);assert(s_voice_dropped==2&&s_voice_drop_heap==2&&!s_voice_drop_gap&&notify_count==2);
- heap_free_mock=4096;now=116;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==1&&notify_count==3);
- bleResetVoiceSbcSeq();now=0xfffffffcu;bleSendVoiceSbcFrame(data,64);now+=8;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==2);
+ assert(s_voice_submitted==10&&s_voice_dropped==101&&g_voice_sbc_ts==888);
+ assert(s_voice_drop_gap==101&&!s_voice_drop_heap&&!s_voice_drop_err);
+ now=180;fail=1;bleSendVoiceSbcFrame(data,64);now=188;bleSendVoiceSbcFrame(data,64);
+ now=196;bleSendVoiceSbcFrame(data,64);
+ assert(s_voice_dropped==104&&s_voice_last_error==17&&notify_count==4);
+ assert(s_voice_drop_err==3&&s_voice_drop_gap==101);
+ now=204;fail=0;bleSendVoiceSbcFrame(data,64);now=212;bleSendVoiceSbcFrame(data,64);
+ now=220;bleSendVoiceSbcFrame(data,64);
+ assert(s_voice_submitted==13&&notify_count==5);
+ /* Heap guard: low on heap -> the whole packet (N frames) is dropped before SDK entry,
+    seq/ts still advance. */
+ bleResetVoiceSbcSeq();now=300;heap_free_mock=512;
+ bleSendVoiceSbcFrame(data,64);now=308;bleSendVoiceSbcFrame(data,64);
+ assert(!s_voice_submitted&&!s_voice_dropped&&notify_count==5);
+ now=316;bleSendVoiceSbcFrame(data,64);
+ assert(!s_voice_submitted&&s_voice_dropped==3&&s_voice_drop_heap==3&&!s_voice_drop_gap
+        &&notify_count==5&&g_voice_sbc_ts==24);
+ heap_free_mock=4096;now=324;bleSendVoiceSbcFrame(data,64);now=332;bleSendVoiceSbcFrame(data,64);
+ now=340;bleSendVoiceSbcFrame(data,64);
+ assert(s_voice_submitted==3&&notify_count==6);
+ bleResetVoiceSbcSeq();now=0xfffffffcu;bleSendVoiceSbcFrame(data,64);now+=8;bleSendVoiceSbcFrame(data,64);
+ now+=8;bleSendVoiceSbcFrame(data,64);assert(s_voice_submitted==3);
  /* Token bucket: DMA frame cadence is 8.13 ms, which a 1 ms timer reports as 7/8/9 ms gaps.
     The old hard "<8 ms" rule dropped every 7 ms frame; the credit absorbs them all. */
  { static const uint8_t gaps[]={8,9,8,8,9,7,8,9,8,7,8,9,9,8,7,8}; unsigned k;
    bleResetVoiceSbcSeq();now=1000;bleSendVoiceSbcFrame(data,64);
    for(k=0;k<sizeof(gaps);k++){now+=gaps[k];bleSendVoiceSbcFrame(data,64);}
-   assert(s_voice_drop_gap==0&&s_voice_dropped==0&&s_voice_submitted==(unsigned)(sizeof(gaps)+1));
+   assert(s_voice_drop_gap==0&&s_voice_dropped==0&&s_voice_submitted==15);
+   bleSendVoiceEndFrame();   /* tail of 2 frames is flushed before AUDIOEND */
+   assert(s_voice_submitted==(unsigned)(sizeof(gaps)+1)&&s_voice_dropped==0);
  }
- bleResetVoiceSbcSeq();assert(!s_voice_submitted&&!s_voice_dropped&&!s_voice_no_link&&!s_voice_sent
-                            &&!s_voice_drop_gap&&!s_voice_drop_heap&&!s_voice_drop_err);
+ bleResetVoiceSbcSeq();
+ assert(s_voice_submitted==0&&s_voice_dropped==0&&s_voice_no_link==0&&s_voice_sent==0
+        &&s_voice_drop_gap==0&&s_voice_drop_heap==0&&s_voice_drop_err==0
+        &&s_voice_pkt_frames==0&&s_voice_pkt_frame_len==0);
  test_cccd();
- puts("voice transport: IRQ restoration, low-memory rejection before SDK entry, indication/notification, subscription gate, 100-frame burst bound, drop split(gap/heap/err), heap guard before SDK entry, token-bucket cadence absorption, source timestamps, wrap PASS");
+ puts("voice transport: IRQ restoration, low-memory rejection before SDK entry, indication/notification, multi-frame packing(header SN/TS, body order, tail flush), partial packet flush on gap, subscription gate, 100-frame burst bound, drop split(gap/heap/err), heap guard before SDK entry, token-bucket cadence absorption, source timestamps, wrap PASS");
  return 0;
 }
 '''

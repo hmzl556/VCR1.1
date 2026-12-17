@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """语音质量分析：把 DTSS 语音通知帧解析出来并解码成 WAV。
 
-固件发出的语音帧格式（见 bleuart/src/blecomm.c 的 bleSendVoiceSbcFrame）：
-    [seq 4B 大端][timestamp_ms 4B 大端][SBC 帧 68B]  = 每次通知 76 字节
-    seq 每次 +1；timestamp 每帧 +8 ms（丢帧也照样 +8，所以时间轴连续）
+固件发出的语音数据包格式（见 bleuart/src/blecomm.c 的 bleSendVoiceSbcFrame）：
+    [SN 4B 大端][TS 4B 大端][SBC 帧 68B] × N     = 每次通知 8 + N×68 字节
+    2026-12-17 起「一包多帧」：N = 3（尾部不足一包时 N = 1~2）；
+    老日志的单帧/包（N = 1，76 字节）一样能解。包头 SN/TS 是包内**第 1 帧**的，
+    其后各帧 SN 顺序 +1、TS 每帧 +8 ms（丢帧也照样 +8，所以时间轴连续）
     SBC：16 kHz / 单声道 / 8 子带 / 16 block / loudness / bitpool 30 → 每帧 68 B = 128 采样 = 8 ms
     帧头 3 字节固定是 9C 31 1E（9C=同步字，31=16k/16 block/单声道/loudness/8 子带，1E=bitpool 30）
     另外还会有一条 "START"（5 字节）和 "AUDIOEND"（8 字节）的 ASCII 通知
@@ -11,10 +13,13 @@
 用法：
     1) 手机 nRF Connect 连上遥控器，打开 DTSS 语音数据特征（chr0）的 notify，
        按语音键说话 3~5 秒（可以连按多次），把 Logs 页导出成文本。
-    2) python tools/voice_sbc_dump.py capture.txt -o artifacts\voice\<名字>
+    2) python tools/voice_sbc_dump.py capture.txt -o artifacts\voice\voice_<MMDD>_<HHMM>
+       -o 的名字统一用「日期_时间」：取 nRF Connect 日志文件名里的导出时间，
+         例如 "Log 2026-12-17 20_15_10.txt" → voice_1217_2015（产物即
+         voice_1217_2015_s1.sbc / _s2.sbc …）。
        （产物统一放工程里的 artifacts\voice\，已加入 .gitignore；不要写到工程外面）
-       一次导出里可能有多次按键：seq 归零就算新的一段，本工具按段分开统计、分开出 WAV
-       （只有一段时不加后缀，多段时是 <名字>_s1.* / <名字>_s2.* …）。
+       一次导出里可能有多次按键：seq 归零就算新的一段，本工具按段分开统计、分开出 WAV，
+       每段都带 _sN 后缀（只有一段也是 <名字>_s1.*）。
        每段输出：
          - *.sbc          只含真正收到的帧（丢了的槽位不补，时长偏短）
          - *_timeline.sbc 按 seq 槽位铺开、丢掉的时间槽重复上一帧
@@ -40,8 +45,9 @@ import sys
 import wave
 from pathlib import Path
 
-FRAME_PAYLOAD = 76          # 8 字节头 + 68 字节 SBC
+HEADER_LEN = 8              # SN 4B + TS 4B
 SBC_LEN = 68
+MAX_FRAMES_PER_PACKET = 8    # 固件目前一包 3 帧（VOICE_SBC_FRAMES_PER_PACKET），解析放宽一点
 SBC_SYNC = 0x9C              # SBC 帧首字节
 TS_STEP_MS = 8
 SAMPLES_PER_FRAME = 128      # 16 kHz × 8 ms
@@ -65,11 +71,12 @@ def extract_hex_runs(line: str):
 
 
 def iter_frames(text: str):
-    """按行抽帧；同一行若拼了多帧也能按 76 字节步进切开。
+    """按行抽帧；一条通知 = 8 字节头 + N 帧 SBC（N=1~3，老日志 N=1），展开成 N 个帧条目。
 
     nRF Connect 导出里每条通知写两遍：`I ... Notification received from ...` 和一条
     `A ...` 回显。所以文件里只要有 `Notification received` 行，就只认这些行，避免重复计数；
     否则退回"任意含 hex 的行"（方便解析串口日志）。
+    一包多帧时包头 SN/TS 是第 1 帧的，其余帧 SN 顺序 +1、TS 每帧 +8 ms（见 blecomm.c）。
     """
     lines = text.splitlines()
     only_notifications = any('Notification received' in l for l in lines)
@@ -82,16 +89,19 @@ def iter_frames(text: str):
             if run in (b'START', b'AUDIOEND'):
                 others += 1
                 continue
-            # 只认整 76 字节的（一条通知一帧）
-            if len(run) % FRAME_PAYLOAD:
+            body = len(run) - HEADER_LEN
+            if body <= 0 or body % SBC_LEN:
                 continue
-            for off in range(0, len(run), FRAME_PAYLOAD):
-                chunk = run[off:off + FRAME_PAYLOAD]
-                if chunk[8] != SBC_SYNC:
-                    continue
-                seq = int.from_bytes(chunk[0:4], 'big')
-                ts = int.from_bytes(chunk[4:8], 'big')
-                frames.append((seq, ts, chunk[8:8 + SBC_LEN]))
+            n = body // SBC_LEN
+            if n > MAX_FRAMES_PER_PACKET:
+                continue
+            if any(run[HEADER_LEN + k * SBC_LEN] != SBC_SYNC for k in range(n)):
+                continue
+            seq = int.from_bytes(run[0:4], 'big')
+            ts = int.from_bytes(run[4:8], 'big')
+            for k in range(n):
+                off = HEADER_LEN + k * SBC_LEN
+                frames.append((seq + k, ts + k * TS_STEP_MS, run[off:off + SBC_LEN]))
     return frames, others
 
 
@@ -200,7 +210,8 @@ def main() -> int:
     text = Path(args.capture).read_text(encoding='utf-8', errors='ignore')
     frames, others = iter_frames(text)
     if not frames:
-        print('没有解析到语音帧（找 76 字节、第 9 字节为 0x9C 的通知）。检查 nRF Connect 是否把 hex 导出完整。')
+        print('没有解析到语音帧（找 8 字节头 + N×68 字节、首帧第 9 字节为 0x9C 的通知）。'
+              '检查 nRF Connect 是否把 hex 导出完整（一包 3 帧是 212 字节，太长可能被截断）。')
         return 1
 
     sessions = split_sessions(frames)
@@ -210,7 +221,7 @@ def main() -> int:
     print(f'共 {len(sessions)} 段语音（seq 归零即新一段）')
 
     for k, sess in enumerate(sessions, 1):
-        suffix = '' if len(sessions) == 1 else f'_s{k}'
+        suffix = f'_s{k}'
         st = analyse(sess)
         out_sbc = Path(args.out + suffix + '.sbc')
         out_sbc.write_bytes(b''.join(f[2] for f in sess))

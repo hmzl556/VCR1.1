@@ -1094,9 +1094,10 @@ static void rc_cat1_poll_core(uint8_t ota_exclusive)
         rc_cat1_cloud_policy_save_to_flash(s_cloud_policy);
 
     /* 语音采集期间不启动 CAT1 新业务（Tag10/Tag01 上报、AT+ECBCINFO 等）：
-     * 8KB C 堆要留给 BLE 语音通知队列（76B/帧 → SDK 入队约 112B，125 帧/s），
-     * 而 Tag01/Tag10 组帧一次就要 608B（CAT1_UDP_MAX_UDP_PDU），且 AT 日志会拖慢
-     * 主循环。2026-12-16 安卓实测两者同跑 → SDK 连打一串 "malloc fail"、语音丢 61%。
+     * 8KB C 堆要留给 BLE 语音通知队列（2026-12-17 起一包 3 帧 212B → SDK 入队约 240B，
+     * 41.7 包/s；此前是 76B/帧 ≈ 112B、125 帧/s），而 Tag01/Tag10 组帧一次就要 608B
+     * （CAT1_UDP_MAX_UDP_PDU），且 AT 日志会拖慢主循环。2026-12-16 安卓实测两者同跑 →
+     * SDK 连打一串 "malloc fail"、语音丢 61%。
      * 在飞的 AT/UART 事务照常推进（否则 USART RX / ECSORF 无人消费会失步）。 */
     if (g_audio_pcm_enabled != 0u && cat1_modem_is_busy() == 0u && udp_ota_session_busy() == 0u) return;
 
