@@ -24,13 +24,14 @@
 
 /**
  * @brief  取认证识别码
- * @return true 表示已由产测写入真实密钥；false 表示使用了开发占位值
+ * @return true 表示来自 Flash 产测写入；false 表示使用固件内置密钥表
  */
 bool upg_meta_idcode(uint8_t out[UPG_IDCODE_LEN]);
 
 /**
  * @brief  取认证密钥
- * @return true 表示已由产测写入真实密钥；false 表示使用了开发占位值
+ * @param  index key_index（0~3，越界回落到 0）
+ * @return true 表示来自 Flash 产测写入；false 表示使用固件内置密钥表
  */
 bool upg_meta_key(uint8_t index, uint8_t out[UPG_KEY_LEN]);
 

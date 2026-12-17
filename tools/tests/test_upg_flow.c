@@ -118,7 +118,7 @@ uint32_t Qflash_Read(uint32_t addr, uint8_t *buf, uint32_t len)
     }
     idx = ks_map(addr, len);
     if (idx < 0) {
-        memset(buf, 0xFF, len);          /* 密钥区等：保持擦除态，走开发占位值 */
+        memset(buf, 0xFF, len);          /* 密钥区等：保持擦除态，走固件内置密钥表 */
     } else {
         ks_region(idx, &base, &data);
         memcpy(buf, data + (addr - base), len);
@@ -1360,7 +1360,8 @@ int main(void)
 {
     uint8_t req[11];
     uint8_t chal[52];
-    static const char rel0_expect[] = "idcode:VCR1DEVIDCODE0000000000000000000\n";
+    static const char rel0_expect[] = "idcode:UCREMOTE202406060001240601"
+                                      "\0\0\0\0\0\0\n";
 
     upg_proto_init();
     s_now = 1000u;
@@ -1374,7 +1375,7 @@ int main(void)
     assert(s_cap_len[0] == 52u);
     assert(s_cap[0][0] == 0xFAu && s_cap[0][1] == 0x20u && s_cap[0][2] == 0x00u);
     assert(s_cap[0][3] == 0u);             /* key_index = 0 */
-    assert(memcmp(s_cap[0] + 20, "VCR1DEVIDCODE", 13) == 0);  /* 帧内携带 idcode */
+    assert(memcmp(s_cap[0] + 20, "UCREMOTE202406060001240601", 26) == 0);  /* 帧内携带 idcode */
 
     /* 1b) 同一会话内重复订阅不得重发：否则 APP 收到多个不同随机数会反复
      * 重订阅，重试到第 3 次后降级为只读 usr1 就退出（下载卡 0%）。 */

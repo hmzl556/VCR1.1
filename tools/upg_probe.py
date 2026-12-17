@@ -13,15 +13,18 @@
   # 4) 生成一条读取请求（rel0 / usr1 / usr2）
   python tools/upg_probe.py read rel0 128
 
-开发占位密钥（未产测写入时固件使用）：
-  idcode = b"VCR1DEVIDCODE" + b"0"*19     (32 字节)
-  key    = b"VCR1DEVKEY"    + b"0"*6      (16 字节)
+固件内置密钥（Flash 未写入时使用，见 docs/认证数据_20240909.xlsx）：
+  idcode = b"UCREMOTE202406060001240601" + b"\0"*6    (32 字节)
+  keys   = 4 组，各 16 个 ASCII 字符（行序即 key_index 0~3）
+           b"5986886105823165" b"4896369745799370"
+           b"6123911824786770" b"9180518818574041"
 """
 import hashlib
 import sys
 
-DEV_IDCODE = b"VCR1DEVIDCODE" + b"0" * 19
-DEV_KEYS = [b"VCR1DEVKEY" + b"0" * 6]
+BUILTIN_IDCODE = b"UCREMOTE202406060001240601" + b"\0" * 6
+BUILTIN_KEYS = [b"5986886105823165", b"4896369745799370",
+                b"6123911824786770", b"9180518818574041"]
 
 TYPE_TAGS = {"rel0": b"rel0", "usr1": b"usr1", "usr2": b"usr2"}
 
@@ -41,14 +44,14 @@ def cmd_auth(frame_hex):
     key_index = f[3]
     rand = f[4:20]
     idcode = f[20:52]
-    key = DEV_KEYS[key_index] if key_index < len(DEV_KEYS) else DEV_KEYS[0]
+    key = BUILTIN_KEYS[key_index] if key_index < len(BUILTIN_KEYS) else BUILTIN_KEYS[0]
 
     digest = _hash(key, rand, idcode)
     print(f"key_index : {key_index}")
     print(f"rand1     : {rand.hex()}")
     print(f"idcode    : {idcode.decode('ascii', 'replace')}")
-    if idcode != DEV_IDCODE:
-        print("注意       : idcode 与开发占位值不同（可能已产测写入），摘要按帧内实际值计算")
+    if idcode != BUILTIN_IDCODE:
+        print("注意       : idcode 与内置 idcode 不同（可能已产测写入），摘要按帧内实际值计算")
     print()
     print(f"回写(十六进制) : F920{digest.hex()}")
     print(f"预期收到       : FA2001")
@@ -60,8 +63,8 @@ def cmd_hash(frame_hex):
         raise SystemExit("需要一个 F9 21 00 <rand16> <key_index> 帧")
     rand = f[3:19]
     key_index = f[19] if len(f) > 19 else 0
-    key = DEV_KEYS[key_index] if key_index < len(DEV_KEYS) else DEV_KEYS[0]
-    digest = _hash(key, rand, DEV_IDCODE)
+    key = BUILTIN_KEYS[key_index] if key_index < len(BUILTIN_KEYS) else BUILTIN_KEYS[0]
+    digest = _hash(key, rand, BUILTIN_IDCODE)
     print(f"rand2     : {rand.hex()}")
     print(f"回写(十六进制) : FA21{digest.hex()}")
 

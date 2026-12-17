@@ -2,14 +2,18 @@
  * @file upg_meta.c
  * @brief 硬件信息 / 版本信息 / 认证密钥
  *
- * 密钥存放于 FLASH_AUTHKEY_START 扇区（产测写入）。扇区为空时回退到开发占位值，
- * 便于 P1 阶段联调；量产前必须由产测工具写入真实 idcode/key。
+ * 密钥存放于 FLASH_AUTHKEY_START 扇区（产测写入优先）。扇区为空时使用固件内置的
+ * 客户正式密钥表（4 组 key，见 docs/认证数据_20240909.xlsx）：
+ *   idcode = "UCREMOTE202406060001240601"（26 字符 + 6 个 0x00，共 32 字节）
+ *   keys[0..3] 按表格行序，各 16 个 ASCII 字符：
+ *     5986886105823165 / 4896369745799370 / 6123911824786770 / 9180518818574041
+ * 校验：MD5(key || rand || idcode) 与该表 4 行的 hash 逐行一致。
+ * APP 第二步认证（F9 21）带的 key_index（0~3）按此顺序取 key。
  */
 #include "upg_meta.h"
 #include "flash_layout.h"
 #include "qflash.h"
 #include "rc_protocol.h"      /* RC_READ_VAL_DEVICE_SW_VERSION：与主版本号同源 */
-#include "co_printf.h"
 #include <string.h>
 
 #define UPG_META_APP_BUILD   RC_READ_VAL_DEVICE_SW_VERSION
@@ -23,22 +27,24 @@ typedef struct {
     uint32_t crc;
 } upg_authkey_t;
 
-/** 开发占位值：仅用于未写入密钥时的联调，量产前必须替换 */
-static void dev_defaults(upg_authkey_t *k)
+/** 固件内置正式密钥表：Flash 扇区未写入时使用（客户 2026-12-16 提供的 4 组） */
+static void builtin_defaults(upg_authkey_t *k)
 {
     memset(k, 0, sizeof(*k));
     k->magic = AUTHKEY_MAGIC;
     k->version = AUTHKEY_VER;
-    k->key_count = 1u;
+    k->key_count = UPG_KEY_MAX;
 
-    memset(k->idcode, '0', UPG_IDCODE_LEN);
-    memcpy(k->idcode, "VCR1DEVIDCODE", 13u);
+    /* idcode 32 字节定长，26 字符之后补 0x00（memset 已清零） */
+    memcpy(k->idcode, "UCREMOTE202406060001240601", 26u);
 
-    memset(k->keys[0], '0', UPG_KEY_LEN);
-    memcpy(k->keys[0], "VCR1DEVKEY", 10u);
+    memcpy(k->keys[0], "5986886105823165", UPG_KEY_LEN);
+    memcpy(k->keys[1], "4896369745799370", UPG_KEY_LEN);
+    memcpy(k->keys[2], "6123911824786770", UPG_KEY_LEN);
+    memcpy(k->keys[3], "9180518818574041", UPG_KEY_LEN);
 }
 
-/** @brief 从 Flash 读取密钥表；无效时填入开发占位值。返回是否已产测写入 */
+/** @brief 从 Flash 读取密钥表；无效时填入内置密钥表。返回是否已产测写入 */
 static bool meta_load(upg_authkey_t *k)
 {
     if (Qflash_Read(FLASH_AUTHKEY_START, (uint8_t *)k, sizeof(*k)) == FlashOperationSuccess
@@ -48,7 +54,7 @@ static bool meta_load(upg_authkey_t *k)
         && k->key_count <= UPG_KEY_MAX) {
         return true;
     }
-    dev_defaults(k);
+    builtin_defaults(k);
     return false;
 }
 
@@ -70,9 +76,6 @@ bool upg_meta_key(uint8_t index, uint8_t out[UPG_KEY_LEN])
         index = 0u;
     }
     memcpy(out, k.keys[index], UPG_KEY_LEN);
-    if (!ok) {
-        co_printf("[UPG ] warning: dev auth key in use\r\n");
-    }
     return ok;
 }
 

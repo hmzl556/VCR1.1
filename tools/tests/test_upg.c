@@ -86,12 +86,52 @@ int main(void)
     assert(upg_crc16((const uint8_t *)digits + 4, 5u,
                      upg_crc16((const uint8_t *)digits, 4u, 0u)) == 0xBB3Du);
 
-    /* rel0：idcode 文本，未写入密钥时使用开发占位值 */
+    /* rel0：idcode 文本，未写入密钥时使用固件内置 idcode（客户认证数据） */
     memset(s_flash, 0xFF, sizeof(s_flash));
     n = upg_meta_build_rel0(buf, sizeof(buf));
-    assert(n == 7u + UPG_IDCODE_LEN + 1u);          /* "idcode:" + 32 字符 + '\n' */
-    assert(memcmp(buf, "idcode:VCR1DEVIDCODE", 20u) == 0);   /* 7 + 13 字符前缀 */
+    assert(n == 7u + UPG_IDCODE_LEN + 1u);          /* "idcode:" + 32 字节 + '\n' */
+    assert(memcmp(buf, "idcode:UCREMOTE202406060001240601", 33u) == 0);  /* 7 + 26 字符 */
+    assert(buf[33] == 0x00 && buf[38] == 0x00);      /* 32 字节定长，不足补 0 */
     assert(buf[n - 1u] == '\n');
+
+    /* 内置 4 组客户密钥与 idcode：用 docs/认证数据_20240909.xlsx 的 rand/hash 复核
+     * hash = MD5(key[16] || rand[16] || idcode[32])，4 行逐行对上 */
+    memset(s_flash, 0xFF, sizeof(s_flash));
+    {
+        static const char k[4][UPG_KEY_LEN] = {
+            "5986886105823165", "4896369745799370",
+            "6123911824786770", "9180518818574041"
+        };
+        static const char h[4][33] = {
+            "aab72117d5e8db2bd6fb048c8b42ded7",
+            "b48d2c8560f44ca3f4b9cd8b3ca98dfc",
+            "6e1f3f2d9284f6d2606440f4aa9e1bd0",
+            "4ed3cc74ad1e866168e283a55c49572e"
+        };
+        const uint8_t rand16[16] = "5246373975745035";
+        uint8_t idc[UPG_IDCODE_LEN], key[UPG_KEY_LEN];
+        unsigned i;
+        char got[33];
+
+        assert(upg_meta_idcode(idc) == false);
+        assert(memcmp(idc, "UCREMOTE202406060001240601", 26u) == 0);
+        assert(idc[26] == 0x00 && idc[31] == 0x00);
+        for (i = 0u; i < 4u; ++i) {
+            upg_md5_ctx_t ctx;
+            assert(upg_meta_key((uint8_t)i, key) == false);
+            assert(memcmp(key, k[i], UPG_KEY_LEN) == 0);
+            upg_md5_init(&ctx);
+            upg_md5_update(&ctx, key, UPG_KEY_LEN);
+            upg_md5_update(&ctx, rand16, 16u);
+            upg_md5_update(&ctx, idc, UPG_IDCODE_LEN);
+            upg_md5_final(&ctx, d);
+            hex16(d, got);
+            assert(strcmp(got, h[i]) == 0);
+        }
+        /* 越界索引仍回落第 0 组 */
+        assert(upg_meta_key((uint8_t)UPG_KEY_MAX, key) == false);
+        assert(memcmp(key, k[0], UPG_KEY_LEN) == 0);
+    }
 
     /* usr1：CRC16(2) + 长度(2) + 键值文本，均高字节在前 */
     n = upg_meta_build_usr1(buf, sizeof(buf));
@@ -125,6 +165,6 @@ int main(void)
     }
 
     puts("UPG primitives: 6 MD5 RFC vectors, chunked update, CRC16/ARC, rel0/usr1 layout, "
-         "provisioned key load PASS");
+         "provisioned key load, builtin 4-key auth vectors PASS");
     return 0;
 }
