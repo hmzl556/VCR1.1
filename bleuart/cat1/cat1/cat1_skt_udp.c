@@ -1816,8 +1816,11 @@ int cat1_skt_udp_setup_step(void)
 		}
         if (mr == CAT1_MODEM_FAIL && s_setup_phase == SETUP_PHASE_CSCON &&
             s_baud_phase == BAUD_SYNC_INIT) {
-            co_printf("[CAT1] baud %u no response, try 9600\r\n",
-                      (unsigned)CAT1_MODEM_BAUD);
+            /* 探测顺序：先 9600（BOOT 探测），再兜底 CAT1_MODEM_BAUD_FALLBACK（115200），
+             * 按 cat1_baud_sync_step() 里的实际轮次交替。 */
+            co_printf("[CAT1] baud %u no response, probe 9600/%u\r\n",
+                      (unsigned)CAT1_MODEM_BAUD,
+                      (unsigned)CAT1_MODEM_BAUD_FALLBACK);
             return cat1_baud_sync_step();
         }
         /* A recognized OK/ERROR reply proves the current UART rate. Keep
