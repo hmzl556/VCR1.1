@@ -238,7 +238,7 @@ static void ble_conn_params_apply(peer_t peer, const ble_conn_param_store_t *par
 	le_conn_update(&par);
 }
 
-// CCCD 自旋重试：每 500ms 检查一次，最多 6 次（3s），STB 写了就停
+// CCCD 自旋重试：连接建立时立即起，每 500ms 检查一次，最多 6 次（约 2.5s），STB 写了就停
 #define CCCD_RETRY_INTERVAL_MS  500
 #define CCCD_RETRY_MAX          6
 
@@ -258,7 +258,11 @@ static void cccd_retry_handle(uint8_t event, void *arg)
     (void)arg;
     if (event != s_connection_generation || g_peer == NULL) return;
     s_cccd_retry_tid = BR_TIMER_INVALID_HANDLER;
-    if (!peer_bonded_count() || cccd_all_channels_ready()) {
+    /* 这里不能要求 peer_bonded_count() > 0：恢复出厂后首次配对时，绑定/加密在连接之后才完成，
+     * 旧逻辑在未绑定时直接 return 且不再重排定时器，绑定完成后再也没人打开 CCCD →
+     * 按键被 hid_kbd_send_report() 静默丢弃
+     * （现场：恢复出厂→组合键重配→已连接，按键只亮蓝灯、机顶盒收不到键值）。 */
+    if (cccd_all_channels_ready()) {
         s_cccd_retry_count = 0u;
         return;
     }
@@ -268,7 +272,7 @@ static void cccd_retry_handle(uint8_t event, void *arg)
          * 初始化 (实测出现过: chr0/RC-KEY-NOTIFY 已订阅, 但 chr2/
          * 能力协商/CONF 缺失, 语音与按键上报双挂, 见
          * doc/回连语音RC失效问题追踪.md)。与 HID 既有策略一致:
-         * 3s 内未就绪的通道强制打开; RC 会话用上次有效 CONF 恢复
+         * 连上后 2.5s 内未就绪的通道强制打开; RC 会话用上次有效 CONF 恢复
          * READY 并推送 STATUS。
          */
         if (!hid_kbd_is_any_cccd_enabled()) hid_kbd_force_cccd_enable(g_peer);
@@ -287,7 +291,6 @@ static void conn_parm_updata_handle(uint8_t event,void *arg)
     if (event != s_connection_generation || g_peer == NULL) return;
     conn_update_timer_id = BR_TIMER_INVALID_HANDLER;
     ble_conn_params_apply(g_peer, &g_last_good_params);
-    if (peer_bonded_count()) cccd_retry_handle(event, NULL);
 }
 
 // 连接参数更新完成回调，成功时保存参数，失败时保持之前的好参数不变
@@ -368,6 +371,9 @@ void ble_gap_connected(gap_event_t ev, void *ctx, gap_conn_cmpl_t *arg)
 	pm_notify_connected();
 	// 连接后延时触发参数更新，避免刚连接时立即修改导致失败
 	conn_update_timer_id = sdk_timer_add(3000, s_connection_generation, conn_parm_updata_handle, NULL); // 符合GY/T 407-2024 条款5.1.2.3
+	/* CCCD 自旋与参数更新定时器解耦：连上即起（每 500ms 一次，第 6 次约 2.5s 强制打开），
+	 * 不再搭 3s 参数定时器的车等 3s+2.5s=5.5s。 */
+	cccd_retry_handle(s_connection_generation, NULL);
 }
 
 void ble_gap_disconnected(gap_event_t ev, void *ctx, gap_disc_cmpl_t *arg)
@@ -523,7 +529,11 @@ static void ble_gap_conn_update_cmpl(gap_event_t ev, void *ctx, le_peer_conn_upd
 {
 	// 连接参数更新结果处理：成功则保存为“最新合规参数”
 	if (arg->result == GAP_HCI_STATUS_OK) {
-		if (ble_conn_params_is_work_range(arg->conn_intv, arg->conn_intv, arg->lantency_max)) {
+		/* 只把工作态参数（latency 40）记进 last_good：待机参数 50ms/lat100 是临时状态，
+		 * 一旦记进来，待机中断链回连后 3s 的 ble_conn_params_apply() 会把链路又切回 lat100，
+		 * 而 WORKING 态没有任何地方再补工作参数（pm_standby_exit 只在 STANDBY 出口跑）。 */
+		if (ble_conn_params_is_work_range(arg->conn_intv, arg->conn_intv, arg->lantency_max)
+		    && arg->lantency_max <= BLE_CONN_WORK_LATENCY) {
 			g_last_good_params.intv_min = arg->conn_intv;
 			g_last_good_params.intv_max = arg->conn_intv;
 			g_last_good_params.latency = arg->lantency_max;

@@ -624,6 +624,22 @@ void hid_kbd_send_test_key_current(void)
     co_printf("[HID  ] HID send done\n");
 }
 
+/**
+ * @brief 连接至今还没收到过任何 HID CCCD（主机还没订阅）：按下前就地强制打开
+ * @note  CCCD 标志在断链时由 hid_kbd_on_disconnect() 清零。恢复出厂后首次配对，
+ *        主机缓存与固件 CCCD 自旋都可能没消化掉这个空窗；不补这一下，
+ *        按键会被 hid_kbd_send_report() 静默丢弃（现场：灯亮、机顶盒收不到键值）。
+ */
+static void hid_kbd_ensure_cccd(void)
+{
+    if (!hid_kbd_is_any_cccd_enabled()) {
+        peer_t peer = ble_gap_get_peer();
+        if (peer != NULL) {
+            hid_kbd_force_cccd_enable(peer);
+        }
+    }
+}
+
 void hid_kbd_send_keycode_current(uint8_t usage_id)
 {
     // 单键发送：先按下，再抬起，用于后续按键映射对接。
@@ -634,6 +650,7 @@ void hid_kbd_send_keycode_current(uint8_t usage_id)
     if (!hid_kbd_can_send_current()) {
         return;
     }
+    hid_kbd_ensure_cccd();
     co_printf("[HID  ] HID send keyboard usage: %02X\n", usage_id);
    
     // 报告格式：byte0=修饰键，byte1=保留，byte2~7=按键数组
@@ -682,6 +699,7 @@ void hid_kbd_send_consumer_current(uint16_t usage_id)
     if (usage_id == 0u) {
         return;                         /* usage 0 表示无键，不单独发 */
     }
+    hid_kbd_ensure_cccd();
     co_printf("[HID  ] HID send consumer usage: %04X\n", usage_id);
     /* HID 报告里的多字节字段按规范是低字节在前（LSB first）。
      * 若某些机顶盒按大端解析，把 HID_CONSUMER_USAGE_BIG_ENDIAN 置 1 即可。 */
@@ -891,7 +909,7 @@ void hid_kbd_force_cccd_enable(peer_t peer)
     g_kbd_ntf_enabled_report_consumer = true;
     g_hid_report_consumer_peer = peer;
 
-    co_printf("HID CCCD force-enabled for bonded peer %08X\r\n", (uint32_t)peer);
+    co_printf("HID CCCD force-enabled for peer %08X\r\n", (uint32_t)peer);
 }
 
 bool hid_kbd_is_any_cccd_enabled(void)

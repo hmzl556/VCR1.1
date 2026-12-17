@@ -21,7 +21,8 @@ volatile uint16_t key_receive;
 static pm_state_t state=PM_STATE_RECONNECTING;
 peer_t ble_gap_get_peer(void){return g_peer;}
 pm_state_t pm_state_get(void){return state;}
-uint8_t peer_bonded_count(void){return 1;}
+static uint8_t bonds=1;
+uint8_t peer_bonded_count(void){return bonds;}
 static int hid_kbd_is_any_cccd_enabled(void){return hid_sub;}
 static void hid_kbd_force_cccd_enable(peer_t p){assert(p==g_peer);++forced;}
 static int ble_dtss_is_subscribed(void){return bleSendEn==0xa6&&dtss_peer&&dtss_chr;}
@@ -52,12 +53,13 @@ int sdk_timer_del(uint32_t id){assert(id<32&&used[id]);used[id]=0;return 0;}
 int main(void){gap_conn_cmpl_t c={(peer_t)1,5};gap_disc_cmpl_t d={(peer_t)1,0};uint8_t old;unsigned i;
  ble_gap_connected(0,0,&c);assert(!g_peer&&!bleConnectOk&&!connected_notify);
  c.result=0;ble_gap_connected(0,0,&c);assert(g_peer&&bleConnectOk==0xa6&&conn_update_timer_id==0);
+ assert(s_cccd_retry_tid!=BR_TIMER_INVALID_HANDLER&&s_cccd_retry_count==1);  /* 连上即起自旋，不等 3s 参数定时器 */
  old=s_connection_generation;used[conn_update_timer_id]=0;conn_parm_updata_handle(old,0);assert(updates==1&&s_cccd_retry_tid!=BR_TIMER_INVALID_HANDLER);
  ble_gap_disconnected(0,0,&d);assert(!g_peer&&!bleConnectOk&&disconnected_notify==1&&s_cccd_retry_tid==BR_TIMER_INVALID_HANDLER);
  state=PM_STATE_SLEEP;key_receive=18;ble_gap_process_disconnect_pending();assert(key_receive==18&&!restarts);
  state=PM_STATE_RECONNECTING;ble_gap_connected(0,0,&c);cccd_retry_handle(old,0);assert(updates==1&&!forced&&!forced_voice&&!forced_rc);
  for(i=0;i<100;i++){ble_gap_disconnected(0,0,&d);ble_gap_process_disconnect_pending();ble_gap_connected(0,0,&c);}
- {unsigned count=0;for(i=0;i<32;i++)count+=used[i];assert(count==1);}
+ {unsigned count=0;for(i=0;i<32;i++)count+=used[i];assert(count==2);}  /* 参数更新定时器 + CCCD 自旋定时器 */
  /* 全部未就绪: 6 次自旋后强制打开 HID/语音/RC (STB 跳过订阅的回连场景) */
  old=s_connection_generation;
  for(i=0;i<6;i++)cccd_retry_handle(old,0);
@@ -76,6 +78,16 @@ int main(void){gap_conn_cmpl_t c={(peer_t)1,5};gap_disc_cmpl_t d={(peer_t)1,0};u
  hid_sub=0;rc_sub=1;rc_needs_restore=0;voice_ctrl_ready=1;
  for(i=0;i<6;i++)cccd_retry_handle(old,0);
  assert(forced==2&&forced_voice==2&&forced_rc==2);
+ /* 恢复出厂后首次配对：连接后 3s 时绑定还没完成（peer_bonded_count()==0），
+  * CCCD 自旋仍须照常启动并走到强制使能（旧逻辑这里直接 return，绑定完成后
+  * 再也没人打开 CCCD → 按键全部静默丢弃） */
+ bonds=0;hid_sub=0;rc_sub=0;rc_needs_restore=0;voice_ctrl_ready=0;bleSendEn=0;dtss_peer=NULL;dtss_chr=NULL;
+ ble_gap_connected(0,0,&c);
+ old=s_connection_generation;used[conn_update_timer_id]=0;conn_parm_updata_handle(old,0);
+ assert(updates==2&&forced==2&&s_cccd_retry_tid!=BR_TIMER_INVALID_HANDLER);
+ for(i=0;i<6;i++)cccd_retry_handle(old,0);
+ assert(forced==3&&forced_voice==3&&forced_rc==3);
+ bonds=1;
  ota_busy=1;ble_gap_disconnected(0,0,&d);ble_gap_process_disconnect_pending();assert(restarts==100);ota_busy=0;/* OTA 期间跳过广播 */
  state=PM_STATE_SLEEP;ble_gap_disconnected(0,0,&d);ble_gap_connected(0,0,&c);assert(!g_peer);
- puts("BLE lifecycle: failed connect, 100 reconnects, slot-zero timer cleanup, stale CCCD callbacks, sleep disconnect preserves wake key, 3s spin force-enables HID/voice/RC only when unsubscribed PASS");return 0;}
+ puts("BLE lifecycle: failed connect, 100 reconnects, slot-zero timer cleanup, stale CCCD callbacks, sleep disconnect preserves wake key, spin starts at connect (decoupled from 3s param timer) and force-enables HID/voice/RC only when unsubscribed, spin also runs while unbonded (factory-reset re-pair) PASS");return 0;}
