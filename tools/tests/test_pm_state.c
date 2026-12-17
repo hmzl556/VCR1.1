@@ -35,6 +35,11 @@ int main(void){
  pm_state_transition(PM_STATE_SLEEP);assert(!sleeps);
  now_ms+=600000;pm_state_process();assert(!entered&&pm_state_get()==PM_STATE_WORKING);
  upg_busy_mock=0;
+ /* APP 停在键值下载页（UPG 通知已订阅）：文件之间的空档同样不进待机/休眠 */
+ upg_sub_mock=1;pm_state_transition(PM_STATE_STANDBY);assert(!entered);
+ pm_state_transition(PM_STATE_SLEEP);assert(!sleeps);
+ now_ms+=600000;pm_state_process();assert(!entered&&pm_state_get()==PM_STATE_WORKING);
+ upg_sub_mock=0;
  g_audio_pcm_enabled=1;pm_state_transition(PM_STATE_STANDBY);assert(!entered);g_audio_pcm_enabled=0;
 
  /* 软阻止（CAT1 待发）：先拒绝，等满 PM_CAT1_WAIT_BEFORE_SLEEP_MS 后放行，

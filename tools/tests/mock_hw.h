@@ -77,6 +77,9 @@ static uint8_t upg_busy_mock;
 static unsigned upg_end_mock;
 static bool upg_session_busy(void){return upg_busy_mock != 0u;}
 static void upg_session_end(void){++upg_end_mock;upg_busy_mock=0u;}
+/* APP 停在键值下载页（UPG 通知已订阅，5 分钟保鲜内）：用例可通过 upg_sub_mock 置位 */
+static uint8_t upg_sub_mock;
+static bool ble_upg_is_subscribed(void){return upg_sub_mock != 0u;}
 /* 恢复出厂清键值覆盖层：用例可通过 store_erase_mock 观察调用 */
 static unsigned store_erase_mock;
 static bool upg_store_erase_all(void){++store_erase_mock;return true;}

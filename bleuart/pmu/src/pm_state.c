@@ -28,6 +28,7 @@
 #include "ble_adv.h"    /* ble_adv_start_by_bonding() — 唤醒后复用栈重启广播 */
 #include "ble_gap.h"    /* ble_gap_get_peer() — 休眠保持连接唤醒判据 */
 #include "upg_session.h" /* upg_session_busy() — 键值下载会话期间禁止休眠 */
+#include "ble_upg_svc.h" /* ble_upg_is_subscribed() — APP 停在下载页期间禁止待机/休眠 */
 
 extern volatile uint8_t g_audio_pcm_enabled;
 extern void sdk_timer_pause(void);   /* main.c: 删 8ms 定时器让 WFI 深睡 */
@@ -315,6 +316,9 @@ static const char *pm_block_reason(void)
     if (upg_session_busy()) {
         return "UPG session";
     }
+    if (ble_upg_is_subscribed()) {
+        return "UPG page";
+    }
     if (task_keyscan_ir_busy()) {
         return "IR timing";
     }
@@ -334,6 +338,7 @@ static const char *pm_block_reason(void)
 static bool pm_hard_blocked(void)
 {
     return (udp_ota_session_busy() != 0u) || upg_session_busy()
+        || ble_upg_is_subscribed()
         || task_keyscan_ir_busy() || (g_audio_pcm_enabled != 0);
 }
 
@@ -544,8 +549,9 @@ void pm_state_process(void)
 {
     uint32_t idle_ms;
 
-    /* OTA/键值下载会话期间跳过 PM 超时检查，仅刷新活动时间，避免 session 结束后立即误休眠 */
-    if (udp_ota_session_busy() != 0u || upg_session_busy()) {
+    /* OTA/键值下载会话（含 APP 停在下载页的订阅期）跳过 PM 超时检查，仅刷新活动时间，
+     * 避免 session/订阅结束后立即误休眠（订阅期见 ble_upg_is_subscribed，5 分钟保鲜兜底） */
+    if (udp_ota_session_busy() != 0u || upg_session_busy() || ble_upg_is_subscribed()) {
         pm_refresh_activity();
         return;
     }

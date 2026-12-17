@@ -30,4 +30,13 @@ bool ble_upg_notify(const uint8_t *buf, uint16_t len);
  */
 void ble_upg_on_link_lost(void);
 
+/**
+ * @brief  升级服务通知是否处于订阅中（APP 停在键值下载页）
+ * @note   给电源管理用：订阅期间禁止待机/休眠，文件之间、进页未发帧时也不会
+ *         掉进低功耗（仅靠 upg_session_busy() 只盖住真正收发帧的会话）。
+ *         订阅开始与每收到一帧都重新计时，连续 BLE_UPG_SUBSCRIBE_HOLD_MS 无活动
+ *         就放开（兜底：APP 挂死没退页时不能把休眠永久挡住）。
+ */
+bool ble_upg_is_subscribed(void);
+
 #endif /* _BLE_UPG_SVC_H_ */

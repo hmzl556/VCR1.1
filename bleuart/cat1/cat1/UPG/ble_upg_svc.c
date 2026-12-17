@@ -9,10 +9,15 @@
 #include "upg_session.h"
 #include "pm_state.h"       /* pm_activity_notify — 对端数据下发，退出待机 */
 #include "ble_gap.h"        /* ble_gap_get_peer — 通知目标对端 */
+#include "gmem.h"           /* app_now_ms — 订阅保鲜计时（禁止低功耗的兜底上限） */
 #include "gatt.h"
 #include "gap.h"
 #include "co_printf.h"
 #include <string.h>
+
+/* 订阅期间禁止待机/休眠的最长保鲜时间：订阅开始与每收到一帧都重新计时，
+ * 连续这么久没有任何 UPG 帧就放开（防 APP 挂死/忘了退页把休眠永久挡住）。 */
+#define BLE_UPG_SUBSCRIBE_HOLD_MS  300000u
 
 /* 10111213-1415-1617-1819-1a1b1c1d1931（本 SDK 的 uuid128 为反序存放） */
 static const uint8_t k_svc_uuid[16] = {
@@ -34,6 +39,8 @@ static uint8_t s_notify_fail_logged;
 /* ATT 层订阅状态：其生命周期长于键值下载会话，因此不能放在借来的会话工作区，
  * 否则会话重建时被清零，之后所有通知都会被误判为"未订阅"而发不出去。 */
 static uint8_t s_cccd_on;
+/* 订阅保鲜起点（ms）：见 BLE_UPG_SUBSCRIBE_HOLD_MS */
+static uint32_t s_sub_ms;
 
 static void upg_svc_cbk(gatt_event_t event, void *context, void *param)
 {
@@ -60,6 +67,7 @@ static void upg_chr_cbk(gatt_event_t event, void *context, void *param)
         }
         /* 对端（APP）下发数据 → 刷新空闲计时并退出待机，与 HID OUT 写入同一处理 */
         pm_activity_notify(PM_ACTIVITY_PEER_DATA);
+        s_sub_ms = app_now_ms();    /* 有帧来往就给"禁止待机/休眠"续期 */
         if (!upg_session_begin()) {
             if (event == GATTS_EV_CHR_VALUE_WRITE_REQ) {
                 gatts_chr_val_write_rsp(in->peer, in->chr, GATT_RES_WRITE_NOT_PERMITTED);
@@ -91,6 +99,7 @@ static void upg_chr_cbk(gatt_event_t event, void *context, void *param)
         pm_activity_notify(PM_ACTIVITY_PEER_DATA);
         s_cccd_on = (in->type == GATT_SEND_VAL_NOTIFICATION) ? 1u : 0u;
         if (s_cccd_on != 0u) {
+            s_sub_ms = app_now_ms();    /* 订阅起点：下载页打开期间禁止待机/休眠 */
             upg_proto_on_link_ready();
         } else {
             /* 取消订阅：清掉待发动作，避免向未订阅端发通知；会话由空闲超时回收 */
@@ -163,4 +172,13 @@ void ble_upg_on_link_lost(void)
 {
     s_cccd_on = 0u;
     s_notify_fail_logged = 0u;
+}
+
+bool ble_upg_is_subscribed(void)
+{
+    if (s_cccd_on == 0u) {
+        return false;
+    }
+    /* 超过保鲜时间（5 分钟无任何 UPG 帧）就放手，让遥控器可以正常待机/休眠 */
+    return (uint32_t)(app_now_ms() - s_sub_ms) < BLE_UPG_SUBSCRIBE_HOLD_MS;
 }

@@ -467,3 +467,16 @@ SHA256 `47CB161B24552931721DB501DD6E0EC0D1714FE795B3ABD74E67B6DDFC74852B`。
 **上板实测（2026-12-17 21:02~21:07，安卓 APP）通过**：10 个会话 34 次写入（17782 B，多品牌）全部
 `write commit crc2=… crc1=…` 相等，`bad data pkt` / `write rejected` / `error code` 全 0，
 `rx op=0x14` 292 包与预期包数一致，APP 显示下载成功。
+
+### 2026-12-17 键值下载页订阅期间禁止待机/休眠（`ble_upg_svc.c` / `pm_state.c`）
+
+原来 `pm_state.c` 只按 `upg_session_busy()` 挡低功耗，而会话在每份文件 `0x13` 就结束
+（`io finished, session closed`）→ 「写完一个文件 → APP 里换下一个品牌」30 s+ 的空档仍会进
+STANDBY（安卓日志 21:03:58 `[PM] reject STANDBY: CAT1 pending work` 正是那个窗口，只是碰巧被
+CAT1 待发挡下）。现在判据扩大到 **UPG 通知已订阅 = APP 停在下载页**：
+`ble_upg_is_subscribed()`（复用已有 `s_cccd_on`，不增 RAM；订阅开始/每帧都刷新，连续 5 分钟
+无 UPG 帧自动放开，兜底防 APP 挂死）→ `pm_hard_blocked()` / `pm_block_reason()`（新原因
+`UPG page`）/ `pm_state_process()` 早退条件都加上它。`tools/tests/test_pm_state.c` 新增断言
+（旧 `pm_state.c` 下失败，已负向验证），11 套 Python 测试 + `check_static.py` 12 条基线全过；
+编译 0 error 0 warning，`ble.bin` 221168 字节 SHA256 `29A512D63FDE4949F4314E52333134D4761CE51A5E5ADEF2E6592DE569062FD9`。
+待上板：下载页停 >30 s 不会有 `WORKING -> STANDBY`；退页后约 30 s 恢复正常待机。
