@@ -1,0 +1,22 @@
+2026-11-12 09:36:30 094 [0:] [Debug] configFilePath "F:/A_ZZT_Project/Remote_4G_VCR1/广电三模产测工具/RC2580_Q17xRCTestTool_V1.9(20261022)A/Config_Default"
+2026-11-12 09:36:30 095 [0:] [Debug] readParaFirst success
+2026-11-12 09:36:30 096 [0:] [Debug] readPara success
+2026-11-12 09:36:30 501 [0:] [Debug] "0x000000" "0x000000" "0xFFFFFF"
+2026-11-12 09:36:30 655 [0:] [Debug] device open error
+2026-11-12 09:36:30 655 [0:] [Debug] on UpdateDongle  first!
+2026-11-12 09:36:30 838 [0:] [Debug] 更新全局位置
+2026-11-12 09:36:30 839 [0:] [Debug] mTestBtn[i][j]->setEnabled(false)
+2026-11-12 09:36:30 840 [0:] [Debug] set Volume
+2026-11-12 09:36:30 840 [0:] [Debug] clearEveryThing start
+2026-11-12 09:36:30 881 [0:] [Debug] clearEveryThing end
+2026-11-12 09:36:30 881 [0:] [Debug] end
+2026-11-12 09:38:14 529 [0:] [Debug] saveMicData Ok
+2026-11-12 09:38:16 842 [0:] [Debug] saveMicData Ok
+2026-11-12 09:38:20 494 [0:] [Debug] saveMicData Ok
+2026-11-12 09:38:31 384 [0:] [Debug] saveMicData Ok
+2026-11-12 09:38:35 069 [0:] [Debug] saveMicData Ok
+2026-11-12 09:38:50 278 [0:] [Debug] ====onclick resetBtn!====0
+2026-11-12 09:38:50 279 [0:] [Debug] clearEveryThing start
+2026-11-12 09:38:50 296 [0:] [Debug] clearEveryThing end
+2026-11-12 09:38:53 336 [0:] [Debug] 修改para.ini配置文件
+2026-11-12 09:38:53 337 [0:] [Debug] closeEvent

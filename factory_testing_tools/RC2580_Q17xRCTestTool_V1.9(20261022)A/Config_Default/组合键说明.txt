@@ -1,0 +1,24 @@
+﻿产测模式按键
+测试模式1：home + ok + Num1
+测试模式2：home + ok + Num2
+测试模式3：home + ok + Num3
+测试模式4：home + ok + Num4
+测试模式5：home + ok + Num5
+测试模式6：home + ok + Num6
+测试模式7：home + ok + Num7
+测试模式8：home + ok + Num8
+测试模式9：home + ok + Num9
+测试模式10：mic + ok + Num1
+测试模式11：mic + ok + Num2
+测试模式12：mic + ok + Num3
+测试模式13：mic + ok + Num4
+测试模式14：mic + ok + Num5
+测试模式15：mic + ok + Num6
+测试模式16：mic + ok + Num7
+测试模式17：mic + ok + Num8
+测试模式18：mic + ok + Num9
+
+
+
+单载波：
+HOME+OK+数字键0
