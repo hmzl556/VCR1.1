@@ -672,7 +672,9 @@ peer_t ble_gap_get_peer(void)
 /* 配对广播 LED2 指示（外壳背面说明）：
  *   配对中（广播、未连接、无绑定）→ 蓝灯【持续快闪】
  *   配对成功（已连接或已绑定）    → 蓝灯【慢闪三下】，随后熄灭
- * 仅 音量- K7 + 机顶盒业务 K23 组合键触发后 (g_pairing_active=true) 才走这段逻辑。 */
+ * 以上仅在 音量- K7 + 机顶盒业务 K23 组合键触发后 (g_pairing_active=true) 才走这段逻辑。
+ * 已连接+已绑定时再按同一组合键（保持原配对，见 combo_key.c combo_pair_keep_linked()）
+ * 由 ble_gap_pairing_led_ok() 直接触发蓝灯【慢闪两下】，与 GY/T 407-2024 §7.2 口径一致。 */
 #define PAIRING_LED_FAST_MS       200U   /* 配对中快闪半周期 */
 #define PAIRING_LED_SLOW_MS       500U   /* 配对成功慢闪半周期 */
 #define PAIRING_LED_SUCCESS_TIMES 3U     /* 成功后慢闪次数 */
@@ -767,6 +769,17 @@ void ble_gap_pairing_led_restart(void)
 	g_pairing_led_state = false;
 	g_pairing_led_ts_ms = app_now_ms();
 	CLRLED2;
+}
+
+/* 已连接+已绑定时再按配对组合键：保持原配对，蓝灯慢闪两下（2 下 × 2 个 500 ms 半周期）。
+ * 复用现有 PAIR_LED_SUCCESS 状态机，不新增静态 RAM。 */
+void ble_gap_pairing_led_ok(void)
+{
+	g_pairing_led_phase = PAIR_LED_SUCCESS;
+	g_pairing_led_left  = 4U;
+	g_pairing_led_ts_ms = app_now_ms();
+	g_pairing_led_state = true;
+	SETLED2;
 }
 
 // 清除 Flash 中的配对与绑定信息（恢复出厂设置时调用）

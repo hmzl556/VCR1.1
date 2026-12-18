@@ -7,6 +7,9 @@
  *          Factory reset and learning are mutually exclusive in task_keyscan.
  *          4G OTA 升级期间四组组合键都不执行；键值下载会话（upg_session）期间配对/解配
  *          照常执行（先收尾会话再清绑定断连），只拦用户码切换。
+ *          已连接且已绑定时按配对组合键保持原配对（不断连、不清绑定，蓝灯慢闪两下）：
+ *          机顶盒不接收红外配对码、也不会因断连清自己的配对信息，清绑定只会单方面
+ *          把可用配对毁掉；要换机顶盒先按解配组合键（K19+K23）。
  */
 
 #include "combo_key.h"
@@ -149,10 +152,30 @@ bool combo_key_unpair_in_progress(void)
  *===========================================================================*/
 
 /**
+ * @brief  已连接且已绑定：配对组合键保持原配对（不清绑定、不断连）
+ * @note   机顶盒不接收红外配对码，也不会因断连清自己的配对信息。此时若照旧清绑定，
+ *         遥控器无密钥、机顶盒持旧密钥，主机用旧绑定回连后加密/HID 不成立
+ *         （现场：灯闪几下、按键蓝灯、机顶盒无反应）。已连接时保持原配对不动。
+ */
+static bool combo_pair_keep_linked(void)
+{
+    return ble_gap_get_peer() != NULL && peer_bonded_count() > 0u;
+}
+
+/**
  * @brief  机顶盒清绑定、配对广播并发 RC6 0xAD
  */
 static void combo_do_pair(combo_key_def_t *c)
 {
+    if (combo_pair_keep_linked()) {
+        /* 保持原配对：只给蓝灯慢闪两下反馈（与 GY/T 407-2024 §7.2 配对成功口径一致） */
+        co_printf("[COMBO] K%u+K%u already connected, keep pairing\r\n",
+                  (unsigned)c->key1, (unsigned)c->key2);
+        ble_gap_pairing_led_ok();
+        c->state = COMBO_WAIT_RELEASE;
+        return;
+    }
+
     co_printf("[COMBO] K%u+K%u pair triggered\r\n",
               (unsigned)c->key1, (unsigned)c->key2);
 
@@ -276,8 +299,8 @@ void combo_key_process(uint32_t now_ms, const uint32_t hw_snapshot[5])
                     c->state = COMBO_WAIT_RELEASE;
                     break;
                 }
-                /* 键值下载会话期间：配对/解配照常执行（两者都会立即断连），只拦住
-                 * 不改连接的 RAM 用户码切换 */
+                /* 键值下载会话期间：配对/解配照常执行（两者都会立即断连；已连接时的
+                 * 配对是保持现状的例外），只拦住不改连接的 RAM 用户码切换 */
                 if (upg_session_busy() &&
                     (c->action == COMBO_ACT_USER_STB || c->action == COMBO_ACT_USER_TV)) {
                     co_printf("[COMBO] ignored: session busy\r\n");
@@ -285,8 +308,10 @@ void combo_key_process(uint32_t now_ms, const uint32_t hw_snapshot[5])
                     break;
                 }
                 /* 配对/解配都要立刻断连，下载会话先在这里收尾：否则清绑定后的
-                 * RC6 配对码（ir_key_map）和 PM 状态切换都会被 upg_session_busy() 挡住 */
-                if (upg_session_busy()) {
+                 * RC6 配对码（ir_key_map）和 PM 状态切换都会被 upg_session_busy() 挡住。
+                 * 已连接+已绑定的配对组合键不断连、不动配对，不必收尾会话。 */
+                if (upg_session_busy() &&
+                    !(c->action == COMBO_ACT_PAIR && combo_pair_keep_linked())) {
                     upg_session_end();
                 }
                 /* 3s 到 → 按动作类型分发 */

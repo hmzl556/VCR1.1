@@ -29,6 +29,11 @@ static void cs_schedule(void){}
 static void *ble_gap_get_peer(void){return connected?(void*)1:NULL;}
 static void ble_gap_clear_bonding_info(void){++bond_clears;}
 static void ble_gap_pairing_led_restart(void){}
+/* 已连接+已绑定时再按配对组合键：保持原配对，蓝灯慢闪两下。默认未绑定（bonded_count=0）。 */
+static unsigned bonded_count;
+static unsigned led_ok_calls;
+static void ble_gap_pairing_led_ok(void){++led_ok_calls;}
+static uint8_t peer_bonded_count(void){return (uint8_t)bonded_count;}
 static void ble_adv_start_pairing(void){++adv_pair_calls;}
 static void ble_adv_start_wakeup(void){++wakeup_calls;}
 static void pm_activity_notify(unsigned x){(void)x;}

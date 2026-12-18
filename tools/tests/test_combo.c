@@ -32,6 +32,23 @@ int main(void){unsigned i;unsigned tv=(1u<<7)|(1u<<23),stb=tv;
   scan(133010,unpair);assert(bond_clears==before+1);
   connected=false;scan(135000,unpair);assert(pm_value==PM_STATE_SLEEP);
   scan(135010,0);assert(combo_key_is_idle());}
+ /* Already connected & bonded: pair combo keeps the pairing (no bond clear, no adv,
+  * only the two-blink LED feedback), fires once per hold and waits for release. */
+ {unsigned p=pair_calls,c=bond_clears,a=adv_pair_calls,ok=led_ok_calls;
+  combo_key_init();connected=true;bonded_count=1;pm_value=PM_STATE_WORKING;
+  scan(140000,tv);scan(142999,tv);assert(led_ok_calls==ok);
+  scan(143000,tv);assert(led_ok_calls==ok+1);
+  assert(pair_calls==p&&bond_clears==c&&adv_pair_calls==a);
+  assert(g_combos[COMBO_IDX_PAIR_STB].state==COMBO_WAIT_RELEASE);
+  for(i=143010;i<150000;i+=10)scan(i,tv);assert(led_ok_calls==ok+1);
+  scan(150010,0);assert(combo_key_is_idle());
+  bonded_count=0;}
+ /* Bonded but disconnected: pair combo still clears the bond and starts pairing adv. */
+ {unsigned p=pair_calls,c=bond_clears,a=adv_pair_calls,ok=led_ok_calls;
+  combo_key_init();connected=false;bonded_count=1;
+  scan(152000,tv);scan(155000,tv);
+  assert(pair_calls==p+1&&bond_clears==c+1&&adv_pair_calls==a+1&&led_ok_calls==ok);
+  scan(155010,0);bonded_count=0;}
  /* Missing a single sample must not repeatedly cancel a held pair. */
  {unsigned before=pair_calls;
   combo_key_init();scan(200000,tv);
@@ -124,6 +141,13 @@ int main(void){unsigned i;unsigned tv=(1u<<7)|(1u<<23),stb=tv;
    assert(upg_end_mock==e2+1&&upg_busy_mock==0u);
    connected=false;scan(355000,unpair);assert(pm_value==PM_STATE_SLEEP);
    scan(355010,0);assert(combo_key_is_idle());}
+  /* 已连接+已绑定的配对组合键不断连，也不收尾下载会话，只给两下慢闪反馈。 */
+  {unsigned p=pair_calls,c=bond_clears,a=adv_pair_calls,e=upg_end_mock,ok=led_ok_calls;
+   combo_key_init();connected=true;bonded_count=1;upg_busy_mock=1;
+   scan(346000,tv);scan(349000,tv);
+   assert(pair_calls==p&&bond_clears==c&&adv_pair_calls==a&&upg_end_mock==e);
+   assert(led_ok_calls==ok+1&&upg_busy_mock==1u);
+   scan(349010,0);bonded_count=0;upg_busy_mock=0;}
   /* OTA 升级期间仍然全拦（含配对/解配），且不动会话。 */
   {unsigned p=pair_calls,c=bond_clears,e=upg_end_mock;
    combo_key_init();ota_busy=1;scan(360000,tv);scan(363000,tv);scan(363010,0);
@@ -138,4 +162,4 @@ int main(void){unsigned i;unsigned tv=(1u<<7)|(1u<<23),stb=tv;
   for(n=0;n<5;n++){combo_key_init();scan(280000+n*5000,old[n]);scan(283000+n*5000,old[n]);scan(283010+n*5000,0);}
   assert(pair_calls==before&&bond_clears==clear&&switch_calls==sw);
  }
- puts("combo: K7+K23 STB pair/RC6, K19+K23 unpair, K10+K13/K10+K18 3s user-code switch with slow2/fast3 LED, five obsolete aliases disabled; 100ms release filter/dropout/repress/threshold/wrap; IR target, one action per hold, all user-switch aliases disabled, triple-key exclusion, OTA release latch, pair/unpair allowed during UPG session PASS");return 0;}
+ puts("combo: K7+K23 STB pair/RC6, connected+bonded pair keeps pairing (slow2 LED), K19+K23 unpair, K10+K13/K10+K18 3s user-code switch with slow2/fast3 LED, five obsolete aliases disabled; 100ms release filter/dropout/repress/threshold/wrap; IR target, one action per hold, all user-switch aliases disabled, triple-key exclusion, OTA release latch, pair/unpair allowed during UPG session PASS");return 0;}

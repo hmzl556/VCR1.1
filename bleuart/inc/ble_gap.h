@@ -54,6 +54,8 @@ void ble_gap_process_disconnect_pending(void);
 void ble_gap_led_indicate(void);
 /* 重启配对指示灯状态机（回到熄灭），供重复配对时调用（详见 ble_gap.c 注释） */
 void ble_gap_pairing_led_restart(void);
+/* 已连接+已绑定时再按配对组合键的反馈：蓝灯慢闪两下（保持原配对，同 §7.2 配对成功口径） */
+void ble_gap_pairing_led_ok(void);
 
 void ble_gap_clear_bonding_info(void);
 

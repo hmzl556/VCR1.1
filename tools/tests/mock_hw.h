@@ -72,7 +72,8 @@ static uint32_t now_ms, ota_busy;
 static uint32_t app_now_ms(void){return now_ms;}
 static uint32_t udp_ota_session_busy(void){return ota_busy;}
 /* 键值下载会话：默认未激活，用例可通过 upg_busy_mock 置位。
- * 组合键在会话中触发配对/解配会先调用 upg_session_end() 收尾会话。 */
+ * 组合键在会话中触发配对/解配会先调用 upg_session_end() 收尾会话
+ * （已连接+已绑定时按配对组合键是保持现状的例外：不断连也不收尾会话）。 */
 static uint8_t upg_busy_mock;
 static unsigned upg_end_mock;
 static bool upg_session_busy(void){return upg_busy_mock != 0u;}
