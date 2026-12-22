@@ -185,12 +185,16 @@ static bool s_hid_key_sent;
 static uint8_t s_control_mode = CONTROL_MODE_STB;
 
 /*
- * 用户是否主动切换过控制模式（直播业务键 / 电视机业务键 / task_keyscan_set_control_mode）。
- * keys_are_tv_only() 只在用户没表达过意图时生效：APP 里选"电视机"下载后
- * 默认控电视，但用户一旦按了切换键，就必须尊重他的选择，否则机顶盒侧永久失效。
- * 易失状态，与 s_control_mode 同步复位。
+ * 双控路由的易失标志（上电/恢复出厂清零，掉电不保存）：
+ *   CTRL_FLAG_USER_SET      用户主动切换过控制模式（直播业务键 / 电视机业务键 /
+ *                           task_keyscan_set_control_mode）；此后不再被 tv_only 覆盖。
+ *   CTRL_FLAG_TV_DL_TVONLY  本次上电内刚通过 APP 下载完纯电视机键值（irdl 的 irtv）。
+ *                           仅此时 tv_only 改道生效；重启后标志清 0，回到默认机顶盒模式，
+ *                           不会因为遥控器里只有 irtv 就每次开机都改成控电视。
  */
-static uint8_t s_mode_user_set;
+#define CTRL_FLAG_USER_SET       0x01u
+#define CTRL_FLAG_TV_DL_TVONLY   0x02u
+static uint8_t s_ctrl_flags;
 
 /*
  * APP「控制模式」下发的控制目标（GY/T 407-2024 表 E.14，操作码 0x22 指令码 0x01）：
@@ -252,9 +256,13 @@ void task_keyscan_set_ctrl_target(uint8_t target)
  *                           但只亮 IR_TV_POWER_LED_MS 后熄灭，
  *                           用于与长按 5s 后的学习模式红灯常亮区分；
  *           电视模式      —— 红灯，按住常亮；
- *           机顶盒模式    —— 已连蓝牙蓝灯、未连蓝牙红灯，按住常亮。
+ *           机顶盒模式    —— 已连蓝牙蓝灯、未连蓝牙红灯，按住常亮；
+ *           刚下载纯电视键值（tv_only）—— 普通键实际走电视红外，按红灯显示；
+ *                           K23 直播业务 / K2 机顶盒电源仍固定走机顶盒，不按 tv_only 变色。
  *         注意：灯已不再代表「真的发出去了」，路由是否正确请看串口日志。
  */
+static bool keys_are_tv_only(void);
+
 static void keyscan_led_key_press(void)
 {
     if (key_active == TASK_KEYSCAN_VOICE) {
@@ -268,6 +276,13 @@ static void keyscan_led_key_press(void)
         return;
     }
     if (ctrl_effective_mode() == CONTROL_MODE_TV) {
+        task_keyscan_blue_led(false);
+        task_keyscan_red_led(true);
+        return;
+    }
+    if (keys_are_tv_only()
+        && key_active != TASK_KEYSCAN_LIVE
+        && key_active != TASK_KEYSCAN_STB_POWER) {
         task_keyscan_blue_led(false);
         task_keyscan_red_led(true);
         return;
@@ -369,22 +384,34 @@ static void low_bat_blink_poll(uint32_t now_ms)
 }
 
 /**
- * @brief  本次是否只下载了电视机键值（没有 blestb，也没有 irstb）
+ * @brief  本次上电内刚下载了纯电视机键值，且当前按键应改走电视机红外
  * @note   APP 里选"电视机 + 红外"下载时只下发 irtv。此时用户的目的就是控电视，
  *         按键必须走电视机红外；若仍按机顶盒模式发蓝牙，发出去的是编译期默认码，
  *         既控不了电视也控不了机顶盒。P3 的 dl_is_tv() 曾处理该场景，
  *         P5 改为显式双控路由时遗漏，此处补回。
- *         但用户按过切换键（s_mode_user_set）后不再适用：他明确要控机顶盒，
+ *         生效范围仅限本次上电：由 task_keyscan_note_irtv_download() 在 irtv 提交
+ *         成功后置 CTRL_FLAG_TV_DL_TVONLY；重启/恢复出厂后该标志为 0，按键回到
+ *         默认机顶盒模式（2026-12-22 客户反馈：升级重启后只下过 irtv 的遥控器
+ *         被强制发电视码，机顶盒控不了且亮蓝灯）。
+ *         用户按过切换键（CTRL_FLAG_USER_SET）后不再适用：他明确要控机顶盒，
  *         机顶盒侧走编译期默认键值仍然可用，不能因为没下载 irstb 就永久静默。
  */
 static bool keys_are_tv_only(void)
 {
-    if (s_mode_user_set != 0u) {
+    if ((s_ctrl_flags & (CTRL_FLAG_USER_SET | CTRL_FLAG_TV_DL_TVONLY))
+        != CTRL_FLAG_TV_DL_TVONLY) {
         return false;
     }
     return !ble_key_file_available()
         && ir_dl_file_available(true)
         && !ir_dl_file_available(false);
+}
+
+/** @brief APP 本次上电刚提交完 irtv（纯电视键值下载）：临时改走电视红外 */
+void task_keyscan_note_irtv_download(void)
+{
+    s_ctrl_flags |= CTRL_FLAG_TV_DL_TVONLY;
+    co_printf("[CTRL] irtv downloaded, route TV until switch/reboot\r\n");
 }
 
 uint8_t task_keyscan_control_mode(void)
@@ -399,7 +426,7 @@ void task_keyscan_set_control_mode(uint8_t mode)
         return;
     }
     s_control_mode = (mode == CONTROL_MODE_TV) ? CONTROL_MODE_TV : CONTROL_MODE_STB;
-    s_mode_user_set = 1u;
+    s_ctrl_flags |= CTRL_FLAG_USER_SET;
     co_printf("[CTRL] mode -> %s\r\n", (s_control_mode == CONTROL_MODE_TV) ? "TV" : "STB");
 }
 
@@ -682,7 +709,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
                         (void)upg_store_erase_all();
                         /* 控制目标回到默认（电视机和机顶盒） */
                         (void)upg_ctrl_target_save(CTRL_CFG_DEFAULT);
-                        s_mode_user_set = 0u;
+                        s_ctrl_flags = 0u;
                         task_keyscan_set_ctrl_target(CTRL_CFG_DEFAULT);
                         ir_user_reset();
                         ble_gap_clear_bonding_info();
@@ -1086,9 +1113,9 @@ static void task_keyscan_process_core(void)
                      *   频道±/回看: 控制对象=机顶盒，仅机顶盒模式下生效；电视模式完全不发
                      *   语音      : BLE-only，不发红外
                      *   其余普通键: 跟随模式；电视模式只发红外且不发 HID（电视机无蓝牙）
-                     *   tv_only   : 本次只下载了电视机键值（无 blestb/irstb）时，
+                     *   tv_only   : 本次上电刚下载了纯电视机键值（无 blestb/irstb）时，
                      *               即使仍在机顶盒模式也改走电视机红外，见 keys_are_tv_only()；
-                     *               用户按过切换键后该规则失效（s_mode_user_set）
+                     *               用户按过切换键或重启后该规则失效（s_ctrl_flags）
                      *   target    : APP 下发的控制目标，锁定/静默规则见 s_ctrl_target 注释 */
                     if (key_active == TASK_KEYSCAN_LIVE) {
                         if (stb_muted) {
@@ -1097,7 +1124,7 @@ static void task_keyscan_process_core(void)
                             /* 只切机顶盒并发送，不再给电视补发指令（用户确认取消） */
                             if (!biz_muted) {
                                 s_control_mode = CONTROL_MODE_STB;
-                                s_mode_user_set = 1u;
+                                s_ctrl_flags |= CTRL_FLAG_USER_SET;
                                 co_printf("[CTRL] live -> mode STB\r\n");
                             }
                             if (ble_gap_get_peer() != NULL) {
@@ -1110,7 +1137,7 @@ static void task_keyscan_process_core(void)
                     } else if (key_active == TASK_KEYSCAN_TV_BUSINESS) {
                         if (!biz_muted) {
                             s_control_mode = CONTROL_MODE_TV;
-                            s_mode_user_set = 1u;
+                            s_ctrl_flags |= CTRL_FLAG_USER_SET;
                             co_printf("[CTRL] tv business -> mode TV\r\n");
                             s_ir_key_routed = ir_send_key_tv((uint8_t)key_active);
                         }

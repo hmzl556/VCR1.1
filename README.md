@@ -74,7 +74,7 @@ PB4红外发射，PB5接收原始低有效载波。LED1红灯在PB3，LED2蓝灯
 
 - 歌华机型固定系统码 0x26，RC6 不含 NEC 的 8 bit 用户码，因此上面两组用户码切换在歌华机型上**无实际发码变化**（功能已实现，待非歌华/NEC 机型验证）。
 - 会话期间的组合键：**4G OTA 升级**（`udp_ota_session_busy()`）期间四组都不执行；**键值下载会话**（`upg_session`）期间配对/解配照常执行（先 `upg_session_end()` 收尾会话，再清绑定断连；已连接+已绑定的配对组合键是例外，不断连也不收尾会话），只拦用户码切换。
-- 双控模式（控机顶盒 / 控电视）**不用组合键**，由业务键切换：按 K12「电视机业务」判为电视机、按 K23「机顶盒业务」判为机顶盒（§5.1.1.3.1/3.2 兜底规则）。用户按过业务键后，即使只下载了电视机键值也不再把按键强制改走电视（见 `s_mode_user_set`）。
+- 双控模式（控机顶盒 / 控电视）**不用组合键**，由业务键切换：按 K12「电视机业务」判为电视机、按 K23「机顶盒业务」判为机顶盒（§5.1.1.3.1/3.2 兜底规则）。只下载了电视机键值 `irtv`（无 `irstb`/`blestb`）时，**仅本次上电刚下载完 `irtv` 后**按键临时改走电视红外（红灯）；重启/恢复出厂后回到默认机顶盒模式（HID，蓝灯），不再强制发电视码。用户按过 K12/K23 后同样不再被强制改走电视（见 `s_ctrl_flags`）。
 - 组合键接管时先清普通红灯，不覆盖学习红灯与配对蓝灯；第三键存在时不触发，触发后等松键防重复。
 - 旧板曾因共线扫描限制导致组合键 raw 全零；v1.3 矩阵里 K7=`PA0-PA6`、K23=`PA1-PB9` 行列均不同，实测配对与解配正常。历史经过见下文 2026-10-22 各节。
 
@@ -482,3 +482,13 @@ CAT1 待发挡下）。现在判据扩大到 **UPG 通知已订阅 = APP 停在�
 （旧 `pm_state.c` 下失败，已负向验证），11 套 Python 测试 + `check_static.py` 12 条基线全过；
 编译 0 error 0 warning，`ble.bin` 221168 字节 SHA256 `29A512D63FDE4949F4314E52333134D4761CE51A5E5ADEF2E6592DE569062FD9`。
 待上板：下载页停 >30 s 不会有 `WORKING -> STANDBY`；退页后约 30 s 恢复正常待机。
+
+### 2026-12-22 只下载电视机键值：重启后回到默认机顶盒模式（`task_keyscan.c` / `upg_proto.c`）
+
+客户升级 `ble_0307.bin` 后遥控器控不了机顶盒，按普通键亮蓝灯但机顶盒无反应，按 K18 菜单电视有反应，按 K23「看电视」后又能控机顶盒。原因是遥控器只下载了电视机键值 `irtv`（无 `irstb`/`blestb`），`keys_are_tv_only()` 只要文件条件满足就强制普通键走电视红外，且 `s_mode_user_set` 是易失标志，升级重启清零后恢复 tv_only；而灯色只看「模式=机顶盒且 BLE 已连接」所以亮蓝灯。现改为：
+
+- `task_keyscan.c`：`s_mode_user_set` 改为 `s_ctrl_flags` 位标志（`CTRL_FLAG_USER_SET` / `CTRL_FLAG_TV_DL_TVONLY`）；`keys_are_tv_only()` 只在**本次上电刚提交完 `irtv`**（新接口 `task_keyscan_note_irtv_download()` 置位）且用户未按过 K12/K23 时成立；重启/恢复出厂 `s_ctrl_flags=0` → 回到默认机顶盒模式（HID，蓝灯）。不写 Flash，静态 RAM 不增（复用原 1 字节）。
+- `keyscan_led_key_press()`：`keys_are_tv_only()` 生效时普通键显示红灯（与实际发电视红外一致）；K23 直播业务 / K2 机顶盒电源固定走机顶盒，保持蓝灯。
+- `upg_proto.c`：`irtv` 提交成功后调用 `task_keyscan_note_irtv_download()`（`irstb`/`blestb` 等不触发）。
+- 测试：`test_keys.c` 重写 tv_only 用例（默认 STB HID 蓝灯、刚下 `irtv` 后 TV IR 红灯、tv_only 下 K23 仍 HID 蓝灯、K12/K23 让位、再模拟重启回到 STB）；`test_upg_flow.c` 增加 `irtv`/`irstb` 提交回调计数断言；`test_ir.py`、`test_upg_flow.py` 通过。
+- 构建：0 error 0 warning；`ble.bin` 220848 字节，SHA256 `CC6A28468619AC3A6F689429A98F3BCCE3741858D09F23009BD7499E6734D70F`；Code 200340→200492（+152），RO/RW/ZI 不变，`RW_IRAM0`/`RW_IRAM1` 结束地址不变。**待上板复测**。

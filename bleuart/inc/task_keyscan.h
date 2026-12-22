@@ -37,6 +37,8 @@ void task_keyscan_reset_on_ble_disconnect(void);
 uint8_t task_keyscan_control_mode(void);
 /** @brief 切换双控模式（组合键与业务键使用） */
 void task_keyscan_set_control_mode(uint8_t mode);
+/** @brief APP 本次上电刚提交完 irtv（纯电视键值下载）：本次上电内临时改走电视红外 */
+void task_keyscan_note_irtv_download(void);
 
 /** @brief 设置 APP 下发的控制目标 1~4（越界忽略）；锁定类目标同时复位易失模式 */
 void task_keyscan_set_ctrl_target(uint8_t target);

@@ -34,6 +34,9 @@ void task_keyscan_set_ctrl_target(uint8_t target);
 /* task_keyscan.c 提供：下载失败后用红灯闪出错误码（客户现场无串口时的唯一反馈）。 */
 void task_keyscan_show_upg_error(uint8_t code);
 
+/* task_keyscan.c 提供：本次上电刚提交完 irtv，临时让按键走电视红外（重启即回默认机顶盒）。 */
+void task_keyscan_note_irtv_download(void);
+
 /* 最近一次写失败的码；0 = 无。新一轮写入开始时清零。 */
 static uint8_t s_err_code;
 
@@ -794,6 +797,8 @@ static void poll_write(void)
             /* CRC 不符是最常见的现场失败，单独报；提交失败归到存储错误 */
             upg_note_error(crc_match ? UPG_ERR_STORE_WRITE : UPG_ERR_CRC_MISMATCH);
             upg_store_abort(&s->wo);
+        } else if (s->wr_type == (uint8_t)UPG_ST_IRTV) {
+            task_keyscan_note_irtv_download();
         }
         s->writing = 0u;
         out[0] = UPG_CMD_RC;

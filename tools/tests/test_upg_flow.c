@@ -59,6 +59,10 @@ void task_keyscan_set_ctrl_target(uint8_t target) { task_keyscan_ctrl_target_stu
 uint8_t task_keyscan_upg_err_stub;
 void task_keyscan_show_upg_error(uint8_t code) { task_keyscan_upg_err_stub = code; }
 
+/* irtv 提交成功回调（真实实现在 task_keyscan.c：本次上电 tv_only 改道）；只计数 */
+unsigned task_keyscan_irtv_note_stub;
+void task_keyscan_note_irtv_download(void) { ++task_keyscan_irtv_note_stub; }
+
 /* ---------------- 桩：Flash（覆盖层 A/B + 升级标志扇区用真数组模拟，其余地址返回 0xFF） ---------------- */
 static uint8_t s_keystore[2][4096];
 static uint8_t s_flagsec[4096];
@@ -1165,6 +1169,7 @@ static void hardening_case(void)
     assert(s_cap_n >= 1u && s_cap[0][1] == 0x18u && s_cap[0][2] == 2u);
     {
         uint16_t crc = 0u;
+        unsigned note_before = task_keyscan_irtv_note_stub;
 
         crc = upg_crc16(blob, 200u, crc);
         req[0] = 0xF9u; req[1] = 0x13u;
@@ -1173,6 +1178,8 @@ static void hardening_case(void)
         deliver(req, 4u);
         upg_proto_poll();
         assert(s_cap_n == 1u && s_cap[0][1] == 0x13u && s_cap[0][2] == 0x00u);
+        /* irtv 真正提交成功才通知 task_keyscan 进入本次上电的 tv_only 临时改道 */
+        assert(task_keyscan_irtv_note_stub == note_before + 1u);
     }
     n = upg_store_load(UPG_ST_IRTV, out, sizeof(out));
     assert(n == 200u && memcmp(out, blob, 200u) == 0);
@@ -1219,9 +1226,12 @@ static void hardening_case(void)
         req[0] = 0xF9u; req[1] = 0x13u;
         req[2] = (uint8_t)(crc >> 8); req[3] = (uint8_t)crc;
         s_cap_n = 0u;
+        { unsigned note_before = task_keyscan_irtv_note_stub;
         deliver(req, 4u);
         upg_proto_poll();
         assert(s_cap_n == 1u && s_cap[0][1] == 0x13u && s_cap[0][2] == 0x00u);
+        /* 写 irstb 不应触发 tv_only 改道 */
+        assert(task_keyscan_irtv_note_stub == note_before); }
         n = upg_store_load(UPG_ST_IRSTB, out, sizeof(out));
         assert(n == 200u && memcmp(out, blob2, 200u) == 0);
     }
