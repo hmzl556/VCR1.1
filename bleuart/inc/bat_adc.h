@@ -1,6 +1,7 @@
 #ifndef _BAT_ADC_H_
 #define _BAT_ADC_H_
 #include <stdint.h>
+int bat_adc_factory_sample(uint16_t *mv);
 
 /* Both readers return the same cached percent, never access ADC.
  * Initial value is 100 until a complete valid sample set is available. */

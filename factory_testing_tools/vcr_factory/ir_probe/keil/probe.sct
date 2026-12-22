@@ -1,0 +1,13 @@
+; Standalone tool B starts at the reset vector. No product bootloader required.
+; Bound the image below the original product user-data boundary.
+LR_IROM1 0x01000000 0x0003B000 {
+  ER_IROM1 0x01000000 0x0003B000 {
+    *.o (RESET, +First)
+    *(InRoot$$Sections)
+    .ANY (+RO)
+  }
+  RW_IRAM1 0x20004000 0x00007BE0 { .ANY (+RW,+ZI,IRAM0,IRAM1) }
+  MCU_STACK 0x2000BC00 UNINIT 0x00000400 {
+    startup_br1601x.o (STACK)
+  }
+}

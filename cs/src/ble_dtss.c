@@ -11,6 +11,193 @@
 #include "gmem.h"
 #include "userhard.h"
 #include "app_voice_ctrl.h"
+#include "app_keyscan.h"
+#include "key_ids.h"
+#include "task_keyscan.h"
+#include "task_voice.h"
+#include "udp_ota.h"
+#include "rc_cat1_bridge.h"
+#include "cat1_skt_udp.h"
+#include "cat1_usart1.h"
+#include "bat_adc.h"
+#include "rc_protocol.h"
+#include "irc.h"
+#include "ir_key_map.h"
+#include "ble_upg_svc.h"
+#include "upg_session.h"
+#include "app_audio_pcm.h"
+
+/* VCR factory protocol v2. Commands F7 56 46 op; responses F7 56 46 op data.
+ * Physical MENU+LEFT must be held when ARM is received on the current peer.
+ * K18+K19 share PB8 and produce zero scan data; K18+K8 is verified on hardware.
+ * Factory session bypasses normal business/network polling and resets on exit.
+ * No new GATT service or persistent configuration is allocated. */
+enum { FT_ARM=1, FT_VERSION, FT_KEYS, FT_BAT, FT_IR, FT_AT, FT_SIM,
+       FT_VOICE_START, FT_VOICE_STOP, FT_EXIT, FT_IR_STB, FT_KEY=0x83, FT_ERROR=0xFF };
+static struct {
+    uint32_t expires, boot_ms;
+    uint8_t active, cmd, phase, last_key, keys, baud;
+} ft __attribute__((section("IRAM0"), zero_init));
+
+static int ft_send(uint8_t op, const uint8_t *value, uint8_t n)
+{
+    uint8_t p[20] = {0xF7,0x56,0x46,0};
+    if (n > 16u || !dtss_peer || !dtss_chr || !bleSendEn) return 0;
+    p[3] = op;
+    if (n) memcpy(p+4,value,n);
+    return app_gatt_notify(dtss_peer,dtss_chr,p,n+4u) == GATT_OK;
+}
+
+static void ft_error(uint8_t op)
+{
+    (void)ft_send(FT_ERROR,&op,1u);
+    ft.cmd=ft.phase=0;
+}
+
+static int ft_request(const gatt_chr_val_write_req_t *in)
+{
+    uint8_t cmd;
+    uint32_t hw[5];
+    if (in->val_len != 4u || memcmp(in->val,"\xF7VF",3u)) return 0;
+    cmd=in->val[3];
+    if (in->peer != ble_gap_get_peer() || !ble_dtss_is_subscribed()) return 1;
+    if (cmd==FT_ARM && !ft.active) {
+        uint8_t diag[10]; /* rejected op, reason bits, KEYDATA0/1 little endian */
+        KEYSCAN_ReadKeyData(hw);
+        diag[0]=FT_ARM;
+        diag[1]=(!keyscan_is_key_pressed(hw,TASK_KEYSCAN_MENU)?1u:0u) |
+                (!keyscan_is_key_pressed(hw,TASK_KEYSCAN_LEFT)?2u:0u) |
+                (udp_ota_session_busy()?4u:0u) |
+                (udp_ota_is_active()?8u:0u) |
+                (upg_session_busy()?16u:0u) |
+                (ble_upg_is_subscribed()?32u:0u) |
+                (task_keyscan_ir_busy()?64u:0u) |
+                (g_audio_pcm_enabled?128u:0u);
+        if (diag[1]) {
+            memcpy(diag+2,hw,8u);
+            (void)ft_send(FT_ERROR,diag,sizeof(diag));
+            return 1;
+        }
+        ft.active=1; ft.cmd=cmd; ft.expires=app_now_ms()+600000u;
+    } else if (ft.active && !ft.cmd && cmd>=FT_VERSION && cmd<=FT_IR_STB) {
+        ft.cmd=cmd; ft.expires=app_now_ms()+600000u;
+    }
+    return 1;
+}
+
+/* Main BLE task only. AT uses the existing nonblocking RX engine; no UDP setup.
+ * Fresh SIM response is copied in two <=20-byte notifications. */
+int vcr_factory_poll(void)
+{
+    uint8_t p[16], key, n;
+    uint16_t mv;
+    uint32_t now;
+    const char *s;
+    cat1_modem_result_t result;
+    if (!ft.active) return 0;
+    now=app_now_ms();
+    if (!ble_gap_get_peer() || (int32_t)(now-ft.expires)>=0 || ft.cmd==FT_EXIT) {
+        rc_cat1_power_down();
+        NVIC_SystemReset();
+        return 1;
+    }
+    ir_tx_process();
+    task_voice_process_once();
+    if (ft.keys) {
+        key=app_keyscan_read_key_id();
+        if (key!=ft.last_key && (!key || ft_send(FT_KEY,&key,1u))) ft.last_key=key;
+    }
+    if (!ft.cmd) return 1;
+    switch (ft.cmd) {
+    case FT_ARM:
+        if (!ft.phase) {
+            rc_cat1_power_down();
+            gap_set_bondable(false); /* Factory SMP uses temporary encryption, not a stored bond. */
+            (void)voice_ctrl_post_stop();
+            bleConnectOk=0xA6U;
+            ft.keys=0; ft.last_key=0; ft.phase=1;
+        }
+        if (ft_send(FT_ARM,NULL,0)) ft.cmd=ft.phase=0;
+        break;
+    case FT_VERSION:
+        if (ft_send(FT_VERSION,(const uint8_t *)RC_READ_VAL_DEVICE_SW_VERSION,8u)) ft.cmd=0;
+        break;
+    case FT_KEYS:
+        if (!app_keyscan_any_pressed() && ft_send(FT_KEYS,NULL,0)) {
+            ft.keys=1; ft.last_key=0; ft.cmd=0;
+        }
+        break;
+    case FT_IR:
+        p[0]=ir_send_key_tv(TASK_KEYSCAN_TV_POWER)?1u:0u;
+        (void)ft_send(FT_IR,p,1u); ft.cmd=0; break;
+    case FT_IR_STB:
+        p[0]=ir_send_key(TASK_KEYSCAN_STB_POWER)?1u:0u;
+        (void)ft_send(FT_IR_STB,p,1u); ft.cmd=0; break;
+    case FT_VOICE_START:
+    case FT_VOICE_STOP:
+        if (ft.cmd==FT_VOICE_START) {
+            if (rc_cat1_is_powered()) rc_cat1_power_down();
+            (void)voice_ctrl_post_start();
+        }
+        else (void)voice_ctrl_post_stop();
+        ft.cmd=0; break;
+    case FT_BAT:
+    case FT_AT:
+    case FT_SIM:
+        if (!ft.phase) {
+            if (!rc_cat1_is_powered()) { rc_cat1_power_up(); ft.boot_ms=now; }
+            ft.phase=1; ft.baud=0;
+        }
+        if (now-ft.boot_ms<3500u) break;
+        if (ft.cmd==FT_BAT) {
+            if (bat_adc_factory_sample(&mv)!=0) { ft_error(FT_BAT); break; }
+            p[0]=(uint8_t)mv; p[1]=(uint8_t)(mv>>8);
+            if (ft_send(FT_BAT,p,2u)) ft.cmd=ft.phase=0;
+            break;
+        }
+        if (ft.phase==1) {
+            static const uint32_t baud[]={230400u,115200u,9600u};
+            if (USART1_CAT1_SetBaudrate(baud[ft.baud]) ||
+                cat1_skt_udp_at_cmd("AT",0,0,1500u)) { ft_error(ft.cmd); break; }
+            ft.phase=2; break;
+        }
+        if (ft.phase==2 || ft.phase==3) {
+            result=cat1_modem_step();
+            if (result==CAT1_MODEM_BUSY) break;
+            if (result!=CAT1_MODEM_OK) {
+                if (ft.phase==2 && ++ft.baud<3u) ft.phase=1;
+                else ft_error(ft.cmd);
+                break;
+            }
+            if (ft.phase==2 && ft.cmd==FT_AT) {
+                p[0]=ft.baud; (void)ft_send(FT_AT,p,1u); ft.cmd=ft.phase=0; break;
+            }
+            if (ft.phase==2) {
+                if (cat1_skt_udp_at_cmd("AT+ECICCID",0,0,3000u)) ft_error(FT_SIM);
+                else ft.phase=3;
+                break;
+            }
+            ft.phase=4;
+        }
+        s=strstr(cat1_skt_udp_last_rsp(),"+ECICCID:");
+        if (!s) { ft_error(FT_SIM); break; }
+        s+=9; while (*s==' ' || *s=='"') ++s;
+        n=0;
+        while ((s[n]>='0' && s[n]<='9') || (s[n]>='A' && s[n]<='F') ||
+               (s[n]>='a' && s[n]<='f')) { if (++n>20u) break; }
+        if (n<18u || n>20u) { ft_error(FT_SIM); break; }
+        if (ft.phase==4 && ft_send(FT_SIM,(const uint8_t *)s,10u)) ft.phase=5;
+        else if (ft.phase==5 && ft_send(FT_SIM,(const uint8_t *)s+10,n-10u)) {
+            ft.cmd=ft.phase=0;
+            rc_cat1_power_down(); /* completed UART+ICCID test; no network operation */
+        }
+        break;
+    default: ft_error(ft.cmd); break;
+    }
+    return 1;
+}
+
+int vcr_factory_active(void) { return ft.active; }
 
 /*
  * Voice service protocol mapping:
@@ -209,6 +396,8 @@ static void dtss_chr1_handle_write(const gatt_chr_val_write_req_t *in)
     if (in == NULL || in->val == NULL || in->val_len == 0u) return;
     val = in->val;
     len = in->val_len;
+
+    if (ft_request(in) || vcr_factory_active()) return;
 
 	bleConnectOk = 0xA6U;
 

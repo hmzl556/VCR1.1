@@ -9,6 +9,8 @@ typedef void *QueueHandle_t;
 #define BLE_DTSS_DATA_READY 1u
 #define BLE_DTSS_CTRL_READY 2u
 static uint8_t ready_channels=3u;
+static int factory_active;
+static int vcr_factory_active(void){return factory_active;}
 static uint8_t ble_dtss_ready_channels(void){return ready_channels;}
 static uint8_t cmds[4];
 static unsigned count,head,started,stopped,ir_busy,connected=1;
@@ -35,4 +37,6 @@ int main(void){unsigned i;
  ready_channels=2;assert(voice_ctrl_post_start());voice_ctrl_process_pending();assert(started==1);
  ready_channels=3;assert(voice_ctrl_post_start());voice_ctrl_process_pending();assert(started==2);
  assert(voice_ctrl_post_start());assert(voice_ctrl_post_stop());voice_ctrl_process_pending();assert(started==2&&stopped==3);
+ factory_active=1;ready_channels=1;assert(voice_ctrl_post_start());voice_ctrl_process_pending();assert(started==3);
+ ready_channels=0;assert(voice_ctrl_post_start());voice_ctrl_process_pending();assert(started==3);
  puts("voice control: STOP survives full queue, OTA/IR/disconnect reject stale START, STOP always works PASS");return 0;}

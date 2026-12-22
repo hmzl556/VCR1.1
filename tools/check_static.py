@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix="ir_static_") as td:
     mirror = Path(td) / "IR_Project"
     for source in root.rglob("*"):
         if (source.is_file() and source.suffix.lower() in {".c", ".h"}
-                and not {"Objects", "Listings", "tools"}.intersection(source.parts)):
+                and not {"Objects", "Listings", "FactoryObjects", "FactoryListings", "factory_testing_tools", "tools"}.intersection(source.parts)):
             target = mirror / source.relative_to(root)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)

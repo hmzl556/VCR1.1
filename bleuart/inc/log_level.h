@@ -19,7 +19,7 @@
 #define LOG_LEVEL_H
 
 /** @brief 当前日志级别，量产交付前改为 0 */
-#define LOG_VERBOSE     2
+#define LOG_VERBOSE     0
 
 /** @brief 判断是否达到某级日志 */
 #define LOG_ON(n)       (LOG_VERBOSE >= (n))

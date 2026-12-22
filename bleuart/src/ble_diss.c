@@ -34,6 +34,7 @@
  */
 
 #include "ble_diss.h"
+#include "rc_protocol.h"
 
 gatt_svc_t device_info_svc = NULL;
 gatt_chr_t device_info_chr0 = NULL;
@@ -76,7 +77,7 @@ void device_info_chr1_cbk(gatt_event_t event, void *context, void *param)
     switch (event) {
         case GATTS_EV_CHR_VALUE_READ_REQ: {
             gatt_chr_val_read_req_t *in = (gatt_chr_val_read_req_t *)param;
-            uint8_t val[] = {'B','R','-','B','L','E','-','1','.','0'};
+            uint8_t val[] = {'V','C','R','-','1','.','0'};
             gatts_chr_val_read_rsp(in->peer, in->chr, GATT_OK, val, sizeof(val));
             co_printf("[DISS ] Model Number String value read successfully\n");
             break;
@@ -131,8 +132,9 @@ void device_info_chr5_cbk(gatt_event_t event, void *context, void *param)
     switch (event) {
         case GATTS_EV_CHR_VALUE_READ_REQ: {
             gatt_chr_val_read_req_t *in = (gatt_chr_val_read_req_t *)param;
-            uint8_t val[] = {'1','.','0','.','0'};
-            gatts_chr_val_read_rsp(in->peer, in->chr, GATT_OK, val, sizeof(val));
+            uint8_t val[] = RC_READ_VAL_DEVICE_SW_VERSION;
+            /* 字符串字面量初始化会多带一个 '\0'，DIS 字符串值不带结束符 */
+            gatts_chr_val_read_rsp(in->peer, in->chr, GATT_OK, val, (uint16_t)(sizeof(val) - 1U));
             co_printf("[DISS ] Software Revision String value read successfully\n");
             break;
         }
@@ -209,7 +211,7 @@ int ble_device_info_init(void)
     // chr1: Model Number String (0x2A24)
     {
         uuid_t uuid = { UUID_LEN_16, UUID16_VAL_SET(0x2A24) };
-        uint8_t val[] = {'B','R','-','B','L','E','-','1','.','0'};
+        uint8_t val[] = {'V','C','R','-','1','.','0'};
         device_info_chr1 = gatts_chr_ro_add(device_info_svc, &uuid,
                             GATT_CHR_PROP_READ,
                             ATT_PERM_READ,
@@ -253,12 +255,12 @@ int ble_device_info_init(void)
     // chr5: Software Revision String (0x2A28)
     {
         uuid_t uuid = { UUID_LEN_16, UUID16_VAL_SET(0x2A28) };
-        uint8_t val[] = {'1','.','0','.','0'};
+        uint8_t val[] = RC_READ_VAL_DEVICE_SW_VERSION;
         device_info_chr5 = gatts_chr_ro_add(device_info_svc, &uuid,
                             GATT_CHR_PROP_READ,
                             ATT_PERM_READ,
                             device_info_chr5_cbk, NULL,
-                            val, sizeof(val));
+                            val, (uint8_t)(sizeof(val) - 1U));
     }
 
 

@@ -297,6 +297,8 @@ static void conn_parm_updata_handle(uint8_t event,void *arg)
 #if BLE_BONDING_PERSIST_ENABLE 
 static void ble_gap_peer_bonded(gap_event_t ev, void *ctx, peer_inf_update_t *arg)
 {
+    /* Do not persist a factory fixture's temporary pairing. */
+    if (vcr_factory_active()) return;
     co_printf("peer bonded! inf_sz:%d", (int)arg->inf_sz);
     if (arg->inf != NULL && arg->inf_sz > 0 && arg->inf_sz <= BLE_BONDING_MAX_DATA_SZ)
     {

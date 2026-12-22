@@ -187,6 +187,13 @@ static int bat_sample_group(uint16_t *mv_out)
     return 0;
 }
 
+/* Factory caller waits for the powered divider to settle, with no modem AT. */
+int bat_adc_factory_sample(uint16_t *mv)
+{
+    if (!LTE_EN_IS_ON() || cat1_modem_is_busy() || g_audio_pcm_enabled) return -1;
+    return bat_sample_group(mv);
+}
+
 static void bat_publish(uint16_t mv, uint32_t now)
 {
     uint16_t target = bat_mv_to_q8(mv);

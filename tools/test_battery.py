@@ -65,6 +65,7 @@ int main(void){
  assert(bat_get_cached_level()==100);tick(999);assert(reads==5);
  tick(1);assert(reads==14&&!s_bat_valid);tick(20);tick(20);assert(s_bat_valid&&prepared==released);
  /* Trim spikes within each group; discard startup conversion. */
+ reset();assert(bat_adc_factory_sample(&mv)==-1&&!reads);lte=1;busy=1;assert(bat_adc_factory_sample(&mv)==-1&&!reads);busy=0;g_audio_pcm_enabled=1;assert(bat_adc_factory_sample(&mv)==-1&&!reads);g_audio_pcm_enabled=0;assert(bat_adc_factory_sample(&mv)==0&&reads==9&&mv==(700U*2470U)/470U&&!s_bat_valid);
  reset();sample[0]=1000;sample[1]=0;sample[2]=1000;
  assert(bat_sample_group(&mv)==0&&mv==(700U*2470U)/470U);
  /* Median of three independent groups rejects one entire high group. */

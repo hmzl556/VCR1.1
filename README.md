@@ -7,6 +7,7 @@
 - Keil：bleuart/prj/ble_dtss.uvprojx，目标ble，ARMCC 5.06 update 7。
 - 正式固件：根目录ble.bin；HEX/AXF在bleuart/prj/Objects。
 - APP1启动地址0x01004000，最大220KB（0x37000），须配合 `引导程序-bootloader-新` 使用。参考工程IR_TX_LEARN镜像从0x01000000启动，不能当作本APP1镜像下载。
+- APP1 支持 VCR 受控厂测。连接配套上位机后，同时按住菜单 K18 和左方向 K8 进入厂测。Keil 工程为 `bleuart/prj/ble_dtss.uvprojx`，联调记录见 `docs/VCR厂测模式实现与联调.md`。
 - 完整重编译日志build_final.log、ble.bin.sha256及tools/verification.json记录最终产物。
 - 编译脚本检查Flash、两段RAM及0x2000BBE0故障记录边界；BLE任务栈保留3KB。
 

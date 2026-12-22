@@ -55,7 +55,8 @@ void voice_ctrl_process_pending(void)
                 continue;
             {
                 uint8_t ready = ble_dtss_ready_channels();
-                if (ready != (BLE_DTSS_DATA_READY | BLE_DTSS_CTRL_READY)) {
+                if (ready != (BLE_DTSS_DATA_READY | BLE_DTSS_CTRL_READY) &&
+                    !(vcr_factory_active() && (ready & BLE_DTSS_DATA_READY))) {
                     co_printf("[VOICE] not ready: data=%u ctrl=%u\r\n",
                               (unsigned)((ready & BLE_DTSS_DATA_READY) != 0U),
                               (unsigned)((ready & BLE_DTSS_CTRL_READY) != 0U));

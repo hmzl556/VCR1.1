@@ -49,6 +49,9 @@
 #include "ble_gap.h"
 
 int ble_dtss_init(void);
+/* Factory session runs in BLE task context, enabled only by physical chord. */
+int vcr_factory_poll(void);
+int vcr_factory_active(void);
 void ble_dtss_send_capability_response(uint32_t codec_mask, uint8_t tx_mask);
 void ble_dtss_send_control_response(uint8_t voice_state);
 void ble_dtss_on_disconnect(void);

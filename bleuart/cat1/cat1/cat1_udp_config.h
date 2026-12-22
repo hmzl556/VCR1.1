@@ -8,7 +8,7 @@
 #ifndef BSP_CAT1_UDP_CONFIG_H
 #define BSP_CAT1_UDP_CONFIG_H
 
-#if 0   /* 0=自己 106.53.179.53，1=赛科 120.48.54.123 */
+#if 1   /* 0=自己 106.53.179.53，1=赛科 120.48.54.123 */
 #define CAT1_UDP_REMOTE_HOST   "120.48.54.123"     // 服务器地址 赛科
 #else
 #define CAT1_UDP_REMOTE_HOST   "106.53.179.53"     // 服务器地址 自己
@@ -19,7 +19,7 @@
 
 #define CAT1_ECSO_SOCKET_ID     0u                 // ECSOCR/ECSOCL/ECSOST 使用的 socket id
 #define CAT1_ECSORF_READ_MAX    1024u              // AT+ECSORF 单次读取上限（手册 1–1400）
-#define CAT1_ECSONMI_LINE_MAX   32u                // +ECSONMI URC 拼行（与 AT/ECSORF 缓冲分离）
+#define CAT1_ECSONMI_LINE_MAX   32u                 // +ECSONMI URC 拼行（与 AT/ECSORF 缓冲分离）
 
 /**
  * ECSOCR（建 socket，触发 PDP 激活与首次射频发射）前的静默毫秒数。

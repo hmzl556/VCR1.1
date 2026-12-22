@@ -1,0 +1,13 @@
+dongle/out/
+dongle/keil/
+host/out/
+ir_probe/out/
+ir_probe/keil/Objects/
+ir_probe/keil/Listings/
+ir_probe/keil/*.log
+ir_probe/keil/*.uvguix.*
+ir_probe/keil/*.uvoptx
+ir_probe/keil/VCR_IR_Probe_APP1.uvprojx
+ir_probe/keil/VCR_IR_Probe_APP1.uvprojx.obsolete
+ir_probe/keil/VCR_IR_Probe_Standalone.uvprojx
+__pycache__/

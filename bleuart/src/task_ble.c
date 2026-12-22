@@ -7,6 +7,7 @@
 #include "task_keyscan.h"
 #include "app_keyscan.h"    /* app_keyscan_read_key_id — WDT 测试 */
 #include "task_voice.h"
+#include "ble_dtss.h"
 #include "app_rtos.h"
 #include "rc_cat1_bridge.h"
 #include "cat1_skt_udp.h"
@@ -120,6 +121,15 @@ void task_ble_entry(void *pvParameters)
 	}
 
 	for (;;) {
+        if (vcr_factory_active()) {
+            cs_schedule();
+            ble_gap_process_disconnect_pending();
+            (void)vcr_factory_poll();
+            setSdkTimer(8U);
+            IWDG_ReloadKey();
+            taskYIELD();
+            continue;
+        }
 		/*
 		 * OTA 会话混合循环（udp_ota_session_busy）：
 		 *   - 每轮 burst 内穿插 cs_schedule / 按键 HID（避免 Cat.1 阻塞饿死 BLE）
@@ -220,6 +230,8 @@ void task_ble_entry(void *pvParameters)
 		// 处理 BLE GAP 层的断开连接事件
 		ble_gap_process_disconnect_pending();
 
+		/* Do not execute normal key/network work after a factory ARM callback. */
+		if (vcr_factory_active()) continue;
 		// 处理 KEYSCAN 相关的事件和状态
 		task_keyscan_process();
 
