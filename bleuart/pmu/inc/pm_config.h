@@ -1,7 +1,7 @@
 /**
  * @file    pm_config.h
  * @brief   电源管理（PMU）可配置参数
- * @note    所有超时、连接参数均通过此文件的宏定义管理，
+ * @note    本文件定义电源管理超时和低功耗切换时的 BLE 请求值，
  *           调试阶段可快速调整而不影响逻辑代码。
  *           最终定版后可将这些值固化。
  */
@@ -76,7 +76,7 @@ typedef char pm_timing_order_check[
  * @brief  待机态连接间隔（单位：1.25ms）
  * @note   50ms = 0x0028 * 1.25ms
  *         取 GY/T 407-2024 §5.1.2.3 规定的上限值（5ms~50ms），
- *         与工作态 10ms 形成 5:1 的功耗梯度
+ *         STANDBY 和保持连接的 SLEEP 共用该参数
  */
 #define PM_STANDBY_CONN_INTV_MIN     0x0028U  /* 50ms */
 #define PM_STANDBY_CONN_INTV_MAX     0x0028U  /* 50ms */
@@ -100,16 +100,18 @@ typedef char pm_timing_order_check[
 
 /**
  * @brief  工作态连接间隔（单位：1.25ms）
- * @note   10ms，符合 GY/T 407-2024 §5.1.2.3 要求
+ * @note   固定请求 10ms，给 3 帧/包的语音通知留吞吐余量；实际结果由 GAP 回报，
+ *         对端若回退 11.25ms 仍允许本次语音，但后续恢复继续优先请求 10ms。
  */
 #define PM_WORK_CONN_INTV_MIN        0x0008U  /* 10ms */
 #define PM_WORK_CONN_INTV_MAX        0x0008U  /* 10ms */
 
 /**
  * @brief  工作态从机延迟
- * @note   40 个连接事件，符合 GY/T 407-2024 附录 C.2
+ * @note   2026-12-24 A/B：工作态设为 0，取消从机跳过连接事件，验证唤醒后长句
+ *         吞吐余量；待机/休眠仍保持 PM_STANDBY_CONN_LATENCY=100，不受影响。
  */
-#define PM_WORK_CONN_LATENCY            40U
+#define PM_WORK_CONN_LATENCY            0U
 
 /**
  * @brief  工作态连接超时（单位：10ms）

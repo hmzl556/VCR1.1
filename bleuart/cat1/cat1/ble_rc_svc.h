@@ -29,6 +29,9 @@ void ble_rc_svc_on_connect(peer_t peer);
 
 void ble_rc_svc_on_disconnect(void);
 
+/* 清除绑定时同步作废上一台机顶盒的会话恢复资格。 */
+void ble_rc_svc_clear_conf_cache(void);
+
 /** 本连接会话内 STB 是否已写 RC CCCD 订阅 */
 uint8_t ble_rc_svc_is_subscribed(void);
 

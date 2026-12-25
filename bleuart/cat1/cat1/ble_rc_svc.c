@@ -17,7 +17,7 @@ static uint8_t s_rc_cccd_subscribed;  /* 本连接会话内 STB 是否写过 RC 
 static uint8_t     s_rc_read[RC_READ_LEN];
 static rc_status_t s_rc_status;
 static rc_conf_t   s_rc_conf;
-static uint8_t     s_rc_conf_valid;   /* 是否曾应用过有效 CONF (普通断连保留, init 清零) */
+static uint8_t     s_rc_conf_valid;   /* 当前绑定的有效 CONF (普通断连保留，清绑定时作废) */
 static uint8_t     s_rc_conf_session; /* 本连接会话内是否已应用有效 CONF (断连清零) */
 static peer_t      s_rc_peer;
 
@@ -502,6 +502,11 @@ uint8_t ble_rc_svc_is_subscribed(void)
 uint8_t ble_rc_svc_needs_restore(void)
 {
     return s_rc_conf_valid && !s_rc_conf_session;
+}
+
+void ble_rc_svc_clear_conf_cache(void)
+{
+    s_rc_conf_valid = 0u;
 }
 
 /*

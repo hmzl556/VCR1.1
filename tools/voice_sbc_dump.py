@@ -3,9 +3,9 @@
 
 固件发出的语音数据包格式（见 bleuart/src/blecomm.c 的 bleSendVoiceSbcFrame）：
     [SN 4B 大端][TS 4B 大端][SBC 帧 68B] × N     = 每次通知 8 + N×68 字节
-    2026-12-17 起「一包多帧」：N = 3（尾部不足一包时 N = 1~2）；
-    老日志的单帧/包（N = 1，76 字节）一样能解。包头 SN/TS 是包内**第 1 帧**的，
-    其后各帧 SN 顺序 +1、TS 每帧 +8 ms（丢帧也照样 +8，所以时间轴连续）
+    N = 1~3，由 ATT MTU 及尾包长度决定。现行固件的 SN 是包序号（0,1,2…）；
+    历史兼容版固件的 SN 是包内首帧帧序号（3 帧/包时 0,3,6…）。
+    两版包头 TS 都是首帧相对毫秒，帧号可由 TS/8 推出。
     SBC：16 kHz / 单声道 / 8 子带 / 16 block / loudness / bitpool 30 → 每帧 68 B = 128 采样 = 8 ms
     帧头 3 字节固定是 9C 31 1E（9C=同步字，31=16k/16 block/单声道/loudness/8 子带，1E=bitpool 30）
     另外还会有一条 "START"（5 字节）和 "AUDIOEND"（8 字节）的 ASCII 通知
@@ -18,17 +18,16 @@
          例如 "Log 2026-12-17 20_15_10.txt" → voice_1217_2015（产物即
          voice_1217_2015_s1.sbc / _s2.sbc …）。
        （产物统一放工程里的 artifacts\voice\，已加入 .gitignore；不要写到工程外面）
-       一次导出里可能有多次按键：seq 归零就算新的一段，本工具按段分开统计、分开出 WAV，
+       一次导出里可能有多次按键：TS 时间轴回退视为新的一段，本工具按段分开统计、分开出 WAV，
        每段都带 _sN 后缀（只有一段也是 <名字>_s1.*）。
        每段输出：
          - *.sbc          只含真正收到的帧（丢了的槽位不补，时长偏短）
-         - *_timeline.sbc 按 seq 槽位铺开、丢掉的时间槽重复上一帧
+         - *_timeline.sbc 按 TS 对应的帧槽铺开、丢掉的时间槽重复上一帧
          - *.wav          由 *_timeline.sbc 解出来的 PCM（时间轴与 timestamp 一致，
                           所以不会被听成"快放"；丢帧处重复上一帧会有咔哒声）
-      并打印统计：帧数 / 时间轴时长、seq 断口（丢帧）与缺口直方图、timestamp 是否按
+      并打印统计：帧数 / 时间轴时长、TS 推算的丢帧与缺口直方图、timestamp 是否按
       8 ms 递增、以及电平（每帧 RMS 的中位数 / p90 / 最大值，单位 dBFS）。
-      缺口直方图能分辨两种丢帧：`1: 152` 这种"只缺 1 帧"是主循环抖动被 8 ms 限流
-      吃掉的；出现 5、20 这种大缺口则多半是堆/链路卡住。
+      缺口直方图显示缺失帧数；具体丢失原因应与固件和接收端的同场日志对账。
       电平判据：对着麦克风正常说话，中位数大概 -25 ~ -15 dBFS；若中位数低于 -45 dBFS
       且能量集中在 300 Hz 以下，多半是没说话 / 低频撞击 / MIC 没拾到音。
     需要 PATH 里有 ffmpeg（带 sbc 解码器）；没有就只输出 .sbc。
@@ -76,7 +75,7 @@ def iter_frames(text: str):
     nRF Connect 导出里每条通知写两遍：`I ... Notification received from ...` 和一条
     `A ...` 回显。所以文件里只要有 `Notification received` 行，就只认这些行，避免重复计数；
     否则退回"任意含 hex 的行"（方便解析串口日志）。
-    一包多帧时包头 SN/TS 是第 1 帧的，其余帧 SN 顺序 +1、TS 每帧 +8 ms（见 blecomm.c）。
+    使用首帧 TS 展开音频时间轴，兼容包序号及历史首帧帧序号。
     """
     lines = text.splitlines()
     only_notifications = any('Notification received' in l for l in lines)
@@ -97,16 +96,16 @@ def iter_frames(text: str):
                 continue
             if any(run[HEADER_LEN + k * SBC_LEN] != SBC_SYNC for k in range(n)):
                 continue
-            seq = int.from_bytes(run[0:4], 'big')
             ts = int.from_bytes(run[4:8], 'big')
+            first_frame = ts // TS_STEP_MS
             for k in range(n):
                 off = HEADER_LEN + k * SBC_LEN
-                frames.append((seq + k, ts + k * TS_STEP_MS, run[off:off + SBC_LEN]))
+                frames.append((first_frame + k, ts + k * TS_STEP_MS, run[off:off + SBC_LEN]))
     return frames, others
 
 
 def split_sessions(frames):
-    """按 seq 归零切成多段（每次按下语音键固件都会 bleResetVoiceSbcSeq → seq 从 0 重来）。"""
+    """按音频时间轴回退切分会话；每次开始采集时 TS 从 0 重来。"""
     sessions = []
     cur = []
     for f in frames:
@@ -138,8 +137,10 @@ def analyse(frames):
                 n = seq - prev_seq - 1
                 gaps.append((prev_seq, seq, n))
                 hist[n] = hist.get(n, 0) + 1
-            if ts - prev_ts != TS_STEP_MS * (seq - prev_seq):
+            if ts % TS_STEP_MS or ts - prev_ts != TS_STEP_MS * (seq - prev_seq):
                 step_bad += 1
+        elif ts % TS_STEP_MS:
+            step_bad += 1
         prev_seq, prev_ts = seq, ts
     return {
         'frames': len(frames),
@@ -156,7 +157,7 @@ def analyse(frames):
 
 
 def build_timeline(frames):
-    """按 seq 槽位铺开：丢掉的时间槽重复上一帧，保证 WAV 时间轴与 timestamp 一致。"""
+    """按 TS 对应的帧槽铺开；丢掉的时间槽重复上一帧。"""
     by_seq = {}
     for seq, ts, sbc in frames:
         by_seq.setdefault(seq, sbc)
@@ -218,7 +219,7 @@ def main() -> int:
     ffmpeg = None if args.no_wav else shutil.which('ffmpeg')
     if not args.no_wav and ffmpeg is None:
         print('PATH 里没有 ffmpeg，只输出 .sbc（可用 --no-wav 关掉这条提醒）')
-    print(f'共 {len(sessions)} 段语音（seq 归零即新一段）')
+    print(f'共 {len(sessions)} 段语音（按 TS 时间轴分段）')
 
     for k, sess in enumerate(sessions, 1):
         suffix = f'_s{k}'
@@ -228,8 +229,8 @@ def main() -> int:
 
         print(f"--- 第 {k} 段 " + '-' * 40)
         print(f"帧数        : {st['frames']}   （收到的帧本身 {st['duration_ms']} ms）")
-        print(f"时间轴      : seq {st['first_seq']} .. {st['last_seq']}，共 {st['timeline_ms']} ms")
-        print(f"丢帧(seq 缺): {st['missing']}   重复 seq: {st['dup']}"
+        print(f"时间轴      : 帧槽 {st['first_seq']} .. {st['last_seq']}，共 {st['timeline_ms']} ms")
+        print(f"丢帧(TS 缺) : {st['missing']}   重复帧槽: {st['dup']}"
               f"   丢帧率 {100.0 * st['missing'] / max(st['timeline_ms'] // TS_STEP_MS, 1):.1f}%")
         if st['gap_hist']:
             print('缺口直方图  : ' + '，'.join(f'缺{n}帧×{c}' for n, c in sorted(st['gap_hist'].items())))

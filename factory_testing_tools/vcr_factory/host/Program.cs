@@ -65,14 +65,20 @@ namespace VcrFactory {
 
     internal static class Program {
         [STAThread] static void Main(string[] args) {
-            if(args.Length==2 && (args[0]=="--form-preview" || args[0]=="--arm-preview" ||
-                args[0]=="--debug-preview" || args[0]=="--disconnect-preview")) {
+            if((args.Length==2 && (args[0]=="--form-preview" || args[0]=="--arm-preview" ||
+                args[0]=="--debug-preview" || args[0]=="--disconnect-preview")) ||
+                ((args.Length==2 || args.Length==3) && args[0]=="--flash-preview")) {
                 Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
                 Form preview;
                 if(args[0]=="--debug-preview") preview=MainForm.CreateDebugConfirmation();
                 else if(args[0]=="--arm-preview") preview=MainForm.CreateArmConfirmation();
                 else if(args[0]=="--disconnect-preview") preview=MainForm.CreateDisconnectNotice();
-                else preview=new MainForm();
+                else {
+                    var main=new MainForm();
+                    if(args[0]=="--form-preview")main.ShowTestTab();
+                    else if(args.Length==3)main.PreviewFirmware(args[2]);
+                    preview=main;
+                }
                 using(Form form=preview) {
                     CreatePreviewHandles(form);
                     form.PerformLayout();
@@ -128,6 +134,10 @@ namespace VcrFactory {
             var list = new List<string>(); var buffer = new LineBuffer();
             buffer.Feed("\r\n+VCRFT:1,BR",list.Add); buffer.Feed("1601A01,SCAN_LINK\r\nOK\r\n",list.Add);
             Require(list.Count==2 && list[0]=="+VCRFT:1,BR1601A01,SCAN_LINK" && list[1]=="OK");
+            Require(MainForm.ReadDongleVersion("+VCRFTVER:202612231741")=="202612231741" &&
+                MainForm.ReadDongleVersion("+VCRFTVER:202602301741")==null &&
+                MainForm.ReadDongleVersion("+VCRFTVER:2026122317410")==null &&
+                MainForm.ReadDongleVersion("+VCRFT:2,BR1601A01,FACTORY")==null,"Dongle firmware version");
             buffer.Feed(new string('x',600)+"\rOK\r",list.Add); Require(list.Count==3 && list[2]=="OK");
             var wire=new WireBuffer();var packets=new List<byte[]>();
             byte[] header=Encoding.ASCII.GetBytes("\r\nDATA:0000,004,");
@@ -146,15 +156,29 @@ namespace VcrFactory {
             pkt[3]=4;pkt[7]=32;pkt[11]^=1;voice.Feed(pkt);
             voice.Feed(Encoding.ASCII.GetBytes("AUDIOEND"));
             Require(voice.Ended && voice.Received==2 && voice.Lost==2 && voice.Invalid==1 && voice.Loss==50);
+            foreach(bool legacySn in new[]{false,true}) {
+                var multi=new VoiceCapture();
+                multi.Feed(Encoding.ASCII.GetBytes("START"));
+                var packet=new byte[212];
+                for(int offset=8;offset<packet.Length;offset+=68) {
+                    packet[offset]=0x9c;packet[offset+1]=0x31;packet[offset+2]=0x1e;packet[offset+3]=0x47;
+                }
+                multi.Feed(packet);
+                packet[3]=(byte)(legacySn?3:1);packet[7]=24;multi.Feed(packet);
+                packet[3]=(byte)(legacySn?9:3);packet[7]=72;multi.Feed(packet);
+                Require(multi.Received==9 && multi.Lost==3 && multi.Invalid==0,"Voice packet/frame sequence compatibility");
+            }
             string book=Path.Combine(Path.GetTempPath(),"VCR_"+Guid.NewGuid().ToString("N")+".xlsx");try {
-                XlsxExport.Save(book,new[]{new[]{"ICCID"},new[]{"89860412345678901234"}});
-                using(var zip=System.IO.Compression.ZipFile.OpenRead(book))using(var rd=new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml").Open())){string xml=rd.ReadToEnd();Require(xml.Contains("89860412345678901234") && xml.Contains("inlineStr"));var doc=new System.Xml.XmlDocument();doc.LoadXml(xml);Require(doc.GetElementsByTagName("c","http://schemas.openxmlformats.org/spreadsheetml/2006/main").Count==2);}
+                XlsxExport.Save(book,new[]{new[]{"ICCID","FailedItems"},new[]{"89860412345678901234","MIC 1 kHz 测试 (FAIL)"}});
+                using(var zip=System.IO.Compression.ZipFile.OpenRead(book))using(var rd=new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml").Open())){string xml=rd.ReadToEnd();Require(xml.Contains("89860412345678901234") && xml.Contains("MIC 1 kHz 测试 (FAIL)") && xml.Contains("inlineStr") && xml.Contains("min=\"9\""));var doc=new System.Xml.XmlDocument();doc.LoadXml(xml);Require(doc.GetElementsByTagName("c","http://schemas.openxmlformats.org/spreadsheetml/2006/main").Count==4);}
             }finally{File.Delete(book);}
             using(var remote=new RemoteKeyPanel()){Require(remote.VerifyRegions());Require(remote.TestedMask==0);remote.TestedMask=0xffffffff;Require(remote.TestedMask==0x1fffffff);}
             string profile=Path.Combine(Path.GetTempPath(),"VCR_"+Guid.NewGuid().ToString("N"));
             try {
                 using(var form=new MainForm(profile)) {
                     Require(form.Controls.Count>0);
+                    Require(form.TestFirmwareTabs(),"Firmware tabs and import validation");
+                    Require(form.TestDongleVersionReply(),"Dongle version reply status");
                     CreatePreviewHandles(form);
                     Require(form.TestToolbarLayout(),"Toolbar layout");
                     Require(form.TestContentSplitters(),"Splitter layout");
@@ -165,6 +189,7 @@ namespace VcrFactory {
                 using(var form=new MainForm(profile)) Require(form.TestSelectedProjectOrder());
                 using(var form=new MainForm(profile)) Require(form.TestCancelKeyTest(),"Cancel key test");
                 using(var form=new MainForm(profile)) Require(form.TestRecordingDuration(),"Recording duration");
+                using(var form=new MainForm(profile)) Require(form.TestVoiceDetails(),"Per-attempt voice details");
                 using(var form=new MainForm(profile)) Require(form.TestScanConnectionAndAutoArm());
                 using(var form=new MainForm(profile)) Require(form.TestConfirmedClose(),"Close confirmation");
                 using(var form=new MainForm(profile)) Require(form.TestV04());
@@ -172,10 +197,18 @@ namespace VcrFactory {
                     CreatePreviewHandles(form);
                     Require(form.TestModeProfiles());
                 }
+                using(var form=new MainForm(profile)) Require(form.TestSummaryExport(),"Summary export");
+                using(var form=new MainForm(profile)) Require(form.TestExportRange(),"Export range");
+                using(var form=new MainForm(profile)) Require(form.TestChipIdHistory(),"ChipID history");
             } finally {
                 if(Directory.Exists(profile)) {
                     File.Delete(Path.Combine(profile,"station.ini"));
                     File.Delete(Path.Combine(profile,"station-mode2.ini"));
+                    string testRecords=Path.Combine(profile,"records");
+                    if(Directory.Exists(testRecords)) {
+                        foreach(string entry in Directory.GetFiles(testRecords))File.Delete(entry);
+                        Directory.Delete(testRecords);
+                    }
                     Directory.Delete(profile);
                 }
             }
@@ -188,6 +221,7 @@ namespace VcrFactory {
         const int DefaultDeviceColumnWidth=290;
         const int DividerWidth=10;
         const int ScanSeconds=20;
+        const string ConfigureConnectionInterval="AT+CONNPARAM=8,8,0,800";
         const int DisconnectSeconds=6;
         readonly ComboBox ports = new ComboBox();
         readonly Button open = new Button(), refresh = new Button(), scan = new Button(), link = new Button(), export = new Button();
@@ -203,6 +237,7 @@ namespace VcrFactory {
         SerialPort port;
         WireBuffer buffer = new WireBuffer();
         bool ready, identity, scanning, connecting, failedAwaitReason, linkVerified, paired;
+        string dongleVersion;
         bool closingAfterDisconnect;
         int handle = -1;
         int targetType = -1;
@@ -255,7 +290,7 @@ namespace VcrFactory {
             status.Dock=DockStyle.Fill;status.TextAlign=ContentAlignment.MiddleLeft;status.AutoEllipsis=true;
             status.Text="未连接 Dongle";
             root.Controls.Add(status,0,2);
-            Controls.Add(root);
+            InitMainTabs(root);
             workArea.SplitterDistance=DefaultDeviceColumnWidth-DividerWidth;
             results.ItemChecked+=delegate {UpdateControls();};
             results.SelectedIndexChanged+=delegate {UpdateControls();};
@@ -264,6 +299,11 @@ namespace VcrFactory {
         }
 
         void OnMainClosing(object sender, FormClosingEventArgs e) {
+            if(firmwareOperations!=null) {
+                e.Cancel=true;
+                RequestFirmwareStop();
+                return;
+            }
             if(closingAfterDisconnect) {
                 e.Cancel=true;
                 return;
@@ -284,8 +324,8 @@ namespace VcrFactory {
             Enabled=false;
             autoArmWaiting=false;
             autoArmBlocked=true;
-            // A scan stop already in flight must not launch its queued connection.
-            if(scanning)connecting=false;
+            // Neither stopping the scan nor configuring the Dongle should start a link while closing.
+            if(scanning || pending==ConfigureConnectionInterval)connecting=false;
             AbortFactory("关闭软件，已结束本轮厂测");
             StopReplay();
             status.Text="正在停止扫描并断开遥控器…";
@@ -312,7 +352,20 @@ namespace VcrFactory {
         }
         void AddButton(FlowLayoutPanel p, Button b, string label, EventHandler action) { b.Text=label; b.AutoSize=true; b.Height=34; b.Click+=action; p.Controls.Add(b); }
         static void SetupList(ListView v,string[] titles,int[] widths) { v.Dock=DockStyle.Fill; v.View=View.Details; v.FullRowSelect=true; v.GridLines=true; v.MultiSelect=false; for(int i=0;i<titles.Length;i++) v.Columns.Add(titles[i],widths[i]); }
-        void RefreshPorts() { string old=ports.Text; ports.Items.Clear(); string[] names=SerialPort.GetPortNames(); Array.Sort(names); ports.Items.AddRange(names); if(ports.Items.Contains(old)) ports.SelectedItem=old; else if(names.Length==1) ports.SelectedIndex=0; }
+        void RefreshPorts() {
+            string old=ports.Text;
+            string[] names=SerialPort.GetPortNames();
+            Array.Sort(names);
+            updatingPortSelection=true;
+            try {
+                foreach(ComboBox selector in new[]{ports, firmwarePorts}) {
+                    selector.Items.Clear();
+                    selector.Items.AddRange(names);
+                    if(selector.Items.Contains(old))selector.SelectedItem=old;
+                    else if(names.Length==1)selector.SelectedIndex=0;
+                }
+            } finally {updatingPortSelection=false;}
+        }
         void Set(int op,string state,string value) {
             var row=rows[op];
             var statusCell=row.SubItems[1];
@@ -322,6 +375,7 @@ namespace VcrFactory {
             row.ToolTipText=value;
         }
         void WriteLog(string line) { if(log.TextLength>60000) log.Text=log.Text.Substring(log.TextLength-30000); log.AppendText(DateTime.Now.ToString("HH:mm:ss.fff")+"  "+line+Environment.NewLine); }
+        static string ErrorDetail(Exception ex) { return ex.GetType().Name+"："+ex.Message+Environment.NewLine+ex.StackTrace; }
         void UpdateControls() {
             bool idle=pending=="" && !connecting && !factoryRunning && disconnectEnd==DateTime.MinValue;
             factory.Enabled=pending=="" && (factoryRunning ? step==0 && queuedTests.Count==0 :
@@ -330,7 +384,7 @@ namespace VcrFactory {
             factory.Text=factoryRunning?"结束厂测":"进入厂测";
             settings.Enabled=idle && !autoArmWaiting && !editingTests;
             history.Enabled=!factoryRunning;
-            export.Enabled=!factoryRunning && runId!="";
+            export.Enabled=!factoryRunning && File.Exists(Path.Combine(recordDir,"history.csv"));
             unlockTests.Enabled=idle && !scanning && !autoArmWaiting;
             testMode.Enabled=unlockTests.Enabled && !editingTests;
             editPassword.Enabled=unlockTests.Enabled && !editingTests;
@@ -360,6 +414,7 @@ namespace VcrFactory {
             link.Text=handle>=0?"断开连接":"连接选中设备";
             connectionStatus.Text=paired?"已配对":gattReady?"已连接":connecting || linkVerified?"连接中":"未连接";
             connectionStatus.Tint=paired || gattReady?ProjectStatusColor("PASS"):Color.Empty;
+            UpdateFirmwareSerialControls(serial);
         }
         void TogglePort() {
             if(port!=null) { ClosePort(); return; }
@@ -368,11 +423,20 @@ namespace VcrFactory {
             catch(Exception ex) { status.Text=ex.Message; ClosePort(); }
         }
         void ClosePort() {
+            if(firmwareOperations!=null)EndInterruptedFirmware(null);
+            if(firmwareArmed) {
+                firmwareArmed=firmwareProbeTriggered=firmwareAutoWait=false;
+                firmwareProbeHighSamples=0;
+                firmwareProgress.UpdateProgress("",0);
+            }
+            serialReconnecting=false;firmwareReconnectPort="";
+            firmwareSupported=firmwareProbeReply=firmwareHighRate=false;
             if(factoryRunning)AbortFactory("串口已关闭");
             ResetAutoArm();
             gattReady=armed=linkVerified=paired=needsReconnect=rssiNeedsReconnect=false;
             if(port!=null) { try {port.Dispose();} catch {} port=null; }
             ready=identity=scanning=connecting=failedAwaitReason=false;
+            dongleVersion=null;
             scanClock.Reset(); handle=-1; pending=""; disconnectEnd=DateTime.MinValue;
             if(closingAfterDisconnect)ReportCloseFailure("串口已关闭，无法确认 Dongle 已停止扫描或断开遥控器。");
             else { status.Text="未连接 Dongle"; UpdateControls(); }
@@ -380,7 +444,7 @@ namespace VcrFactory {
         void Send(string cmd) {
             if(pending.Length!=0 || port==null) return;
             try { pending=cmd; deadline=DateTime.UtcNow.AddSeconds(3); port.Write(cmd+"\r"); WriteLog("> "+cmd); }
-            catch(Exception ex) { WriteLog(ex.Message); ClosePort(); }
+            catch(Exception ex) { WriteLog(ErrorDetail(ex)); ClosePort(); }
             UpdateControls();
         }
         void StartScan() {
@@ -401,7 +465,7 @@ namespace VcrFactory {
                 status.Text="正在停止扫描以连接 "+target;
                 Send("AT+SCAN=0");
             } else {
-                SendConnect();
+                SetConnectionInterval();
             }
         }
         void RequestDisconnect(DateTime now, Action<string> send) {
@@ -410,17 +474,48 @@ namespace VcrFactory {
             disconnectEnd=now.AddSeconds(DisconnectSeconds);
             send("AT+DISCONN="+handle.ToString("D4"));
         }
+        void SetConnectionInterval() {
+            status.Text="正在设置蓝牙连接间隔为 10 ms…";
+            Send(ConfigureConnectionInterval);
+        }
         void SendConnect() {
             status.Text="正在连接 "+target;
             linkEnd=DateTime.UtcNow.AddSeconds(25);
             Send("AT+CONNECT="+targetType+","+target);
         }
         void Poll() {
-            if(port==null) return;
-            try { if(port.BytesToRead>0) { byte[] bytes=new byte[Math.Min(port.BytesToRead,8192)]; int n=port.Read(bytes,0,bytes.Length); buffer.Feed(bytes,n,OnLine,OnPacket); } }
-            catch(Exception ex) { WriteLog(ex.Message); ClosePort(); return; }
             DateTime now=DateTime.UtcNow;
+            if(port==null) {
+                if(serialReconnecting)PollSerialReconnect(now);
+                return;
+            }
+            if(!port.IsOpen) {
+                if(!TryRecoverSerial(new IOException("串口句柄已失效")))ClosePort();
+                return;
+            }
+            byte[] incoming=null;int received=0;
+            try { if(port.BytesToRead>0) { incoming=new byte[Math.Min(port.BytesToRead,8192)]; received=port.Read(incoming,0,incoming.Length); } }
+            catch(Exception ex) {
+                if(TryRecoverSerial(ex))return;
+                WriteLog(ErrorDetail(ex)); ClosePort(); return;
+            }
+            try { if(received>0)buffer.Feed(incoming,received,OnLine,OnPacket); }
+            catch(Exception ex) { WriteLog(ErrorDetail(ex)); ClosePort(); return; }
             if(port==null)return;
+            if(firmwareOperations!=null) {
+                PollFirmwareTimeout(now);
+                return;
+            }
+            if(pending==FirmwareProbe && now>=deadline) {
+                pending="";
+                UpdateControls();
+                return;
+            }
+            if(firmwareArmed) {
+                if(pending.Length!=0 && now>deadline) LoseArmedPort(new IOException("等待探针状态应答超时"));
+                else PollArmedFirmware(now);
+                return;
+            }
             if(pending.Length!=0 && now>deadline) { WriteLog("命令超时: "+pending+"，串口关闭，避免重试误判"); ClosePort(); return; }
             if(connecting && now>linkEnd) { WriteLog("等待链路事件超时；请重启 Dongle"); connecting=false; ClosePort(); return; }
             if(closingAfterDisconnect) {
@@ -447,12 +542,50 @@ namespace VcrFactory {
             if(status.Text!=progress)status.Text=progress;
             if(elapsedSeconds==ScanSeconds)Send("AT+SCAN=0");
         }
+        internal static string ReadDongleVersion(string line) {
+            const string prefix="+VCRFTVER:";
+            if(!line.StartsWith(prefix,StringComparison.Ordinal) || line.Length!=prefix.Length+12)return null;
+            string version=line.Substring(prefix.Length);
+            DateTime timestamp;
+            return DateTime.TryParseExact(version,"yyyyMMddHHmm",CultureInfo.InvariantCulture,
+                DateTimeStyles.None,out timestamp)?version:null;
+        }
+
+        internal bool TestDongleVersionReply() {
+            ready=identity=false; dongleVersion=null; pending="AT+VCRFT?"; status.Text="";
+            OnLine("+VCRFT:2,BR1601A01,FACTORY");
+            OnLine("+VCRFTVER:202612231746");
+            OnLine("OK");
+            bool ok=ready && dongleVersion=="202612231746" &&
+                status.Text=="Dongle 已识别：BR1601A01 / 协议 2 / 固件 202612231746";
+            if(ok) {
+                ready=identity=false; dongleVersion=null; pending="AT+VCRFT?"; status.Text="";
+                OnLine("+VCRFT:2,BR1601A01,FACTORY");
+                OnLine("OK");
+                ok=ready && dongleVersion==null &&
+                    status.Text=="Dongle 已识别：BR1601A01 / 协议 2 / 固件版本未上报";
+            }
+            ClosePort();
+            return ok;
+        }
+
         void OnLine(string line) {
+            if(HandleFirmwareLine(line))return;
             if(!line.StartsWith("+ADVINFO:")) WriteLog("< "+line);
-            if(line=="+VCRFT:2,BR1601A01,FACTORY" && pending=="AT+VCRFT?") identity=true;
+            if(pending=="AT+VCRFT?") {
+                if(line=="+VCRFT:2,BR1601A01,FACTORY")identity=true;
+                string version=ReadDongleVersion(line);
+                if(version!=null)dongleVersion=version;
+            }
             if(line=="OK" && pending.Length!=0) {
                 string cmd=pending; pending=""; FactoryAck(cmd,true);
-                if(cmd=="AT+VCRFT?") { ready=identity; status.Text=ready?"Dongle 已识别：BR1601A01 / 协议 2":"身份不匹配"; if(!ready) { ClosePort(); return; } }
+                if(cmd=="AT+VCRFT?") {
+                    ready=identity;
+                    status.Text=ready?"Dongle 已识别：BR1601A01 / 协议 2 / "+
+                        (dongleVersion==null?"固件版本未上报":"固件 "+dongleVersion):"身份不匹配";
+                    if(!ready) { ClosePort(); return; }
+                    Send(FirmwareProbe);
+                }
                 if(cmd=="AT+SCAN=1") {
                     scanning=true;
                     scanClock.Restart();
@@ -461,12 +594,17 @@ namespace VcrFactory {
                 if(cmd=="AT+SCAN=0") {
                     scanning=false;
                     scanClock.Stop();
-                    if(connecting)SendConnect();
+                    if(connecting)SetConnectionInterval();
                     else if(!closingAfterDisconnect)status.Text=seen.Count==0?"扫描结束，未发现 GehuaRemote":"扫描结束，请选择 GehuaRemote";
                 }
+                if(cmd==ConfigureConnectionInterval && connecting)SendConnect();
             } else if(line.StartsWith("ERROR:") && pending.Length!=0) {
                 string cmd=pending; pending=""; status.Text=cmd+" / "+line; FactoryAck(cmd,false);
                 if(cmd=="AT+VCRFT?") { ClosePort(); return; }
+                if(cmd==ConfigureConnectionInterval) {
+                    connecting=false;
+                    if(!closingAfterDisconnect)status.Text="Dongle 无法设置 10 ms 连接间隔，连接未开始（"+line+"）";
+                }
                 if(cmd=="AT+SCAN=0" || cmd.StartsWith("AT+CONNECT=")) connecting=false;
                 bool disconnect=cmd.StartsWith("AT+DISCONN=");
                 if(disconnect)disconnectEnd=DateTime.MinValue;
@@ -558,11 +696,25 @@ namespace VcrFactory {
 
         static string Quote(string text) { return "\""+text.Replace("\"","\"\"")+"\""; }
         void Export() {
-            using(var dialog=new SaveFileDialog {Filter="Excel (*.xlsx)|*.xlsx",FileName="VCR_"+DateTime.Now.ToString("yyyyMMdd_HHmmss")+".xlsx"}) {
-                if(dialog.ShowDialog()!=DialogResult.OK) return;
+            List<string[]> history;
+            try { history=ReadHistory(); }
+            catch(Exception ex) { MessageBox.Show(this,"历史记录读取失败："+ex.Message); return; }
+            if(history.Count==0) { MessageBox.Show(this,"暂无可导出的记录。"); return; }
+            DateTime from,to;
+            List<string[]> selected;
+            while(true) {
+                if(!PromptExportRange(history,out from,out to)) return;
+                selected=FilterHistoryByRange(history,from,to);
+                if(selected.Count>0) break;
+                MessageBox.Show(this,"所选时间范围内没有可导出的记录，请重新选择。");
+            }
+            string range=from.ToString("yyyyMMdd_HHmmss",CultureInfo.InvariantCulture)+"_"+
+                to.ToString("yyyyMMdd_HHmmss",CultureInfo.InvariantCulture);
+            using(var dialog=new SaveFileDialog {Filter="Excel (*.xlsx)|*.xlsx",FileName="VCR_history_"+range+".xlsx"}) {
+                if(dialog.ShowDialog(this)!=DialogResult.OK) return;
                 try {
-                    XlsxExport.Save(dialog.FileName,WithHistoryHeader(RunRows()));
-                } catch(Exception ex) { MessageBox.Show(ex.Message); }
+                    XlsxExport.Save(dialog.FileName,WithExportHeader(selected));
+                } catch(Exception ex) { MessageBox.Show(this,ex.Message); }
             }
         }
     }

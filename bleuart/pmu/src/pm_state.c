@@ -4,7 +4,7 @@
  * @note    此文件是 PMU 模块的核心，实现六状态机（静默/配对/回连/工作/待机/休眠）
  *          的全部状态转换逻辑。
  *
- * 时间基准：app_now_ms()（sdk_timer 单调毫秒计数）。
+ * 时间基准：app_now_ms()（gmem.c 扩展的 32 位毫秒时基，约 49.7 天回绕）。
  * 调用周期：pm_state_process() 在 BLE 主循环中每 ~10ms 调用一次。
  *
  * 内部设计原则：
@@ -112,7 +112,8 @@ static uint32_t pm_idle_duration_ms(void)
 static void pm_enter_working(void)
 {
     PM_LOG("Enter WORKING state");
-    /* 工作态连接参数将在第4步 pm_standby_exit() 中自动恢复 */
+
+    /* 工作态连接参数由 pm_standby_exit() 清缓存并延时重新协商 */
 
     /* 刷新活动时间戳，确保不会立即又进入待机态 */
     pm_refresh_activity();
@@ -120,37 +121,32 @@ static void pm_enter_working(void)
 
 /**
  * @brief  进入待机态的操作
- * @note   切换为大连接间隔+最大延迟数以降低功耗
- *         关闭非必要外设（LED、CAT1 TX 等）
- *         TODO: 第4步实现详细外设控制
+ * @note   请求低功耗连接参数并关闭非必要外设。
  */
 static void pm_enter_standby(void)
 {
     PM_LOG("Enter STANDBY state - power saving");
 
-    /* 执行待机态硬件操作：连接参数切换 + CAT1 TX关闭 + LED关闭 */
     pm_standby_enter();
 }
-
 
 /**
  * @brief  退出待机态的操作
  * @note   恢复工作态连接参数，重新开启外设
- *         TODO: 第4步实现
  */
 static void pm_exit_standby(void)
 {
     PM_LOG("Exit STANDBY - restore working params");
 
-    /* 执行工作态硬件恢复：连接参数 + CAT1 TX */
     pm_standby_exit();
 }
+
 
 /**
  * @brief  进入休眠态的操作
  * @note   保持 BLE 连接（已连接时）、停止广播、关外设、br_sleep 深睡
  */
-static void pm_enter_sleep(void)
+static void pm_enter_sleep(pm_state_t prev_state)
 {
     uint8_t wake_reason;
 
@@ -160,9 +156,16 @@ static void pm_enter_sleep(void)
      * 会误发配对广播 (实测: 配对态进休眠, 唤醒后直接回到配对广播) */
     g_pairing_active = false;
 
+    /* 仅在尚未应用待机参数时请求 50ms/lat100。从 STANDBY 进入时参数已是待机值，
+     * 临睡前重复请求同参数在实机上收不到 [GAP] conn upd 回报，并会让唤醒后的
+     * 工作参数请求也不再产生回报，必须在源头去掉。 */
+    if (prev_state != PM_STATE_STANDBY && ble_gap_get_peer() != NULL) {
+        pm_conn_params_set_standby();
+    }
+
     /*
      * pm_sleep_enter() handles all sleep-mode hardware operations:
-     *   1. Keep BLE link if connected and apply standby connection params
+     *   1. Keep BLE link if connected (standby params applied above when needed)
      *   2. Stop BLE advertising
      *   3. Shutdown non-essential peripherals (LED, CAT1 UART, etc.)
      *   4. Deep sleep via br_sleep() loop until key press or heartbeat due
@@ -184,8 +187,9 @@ static void pm_enter_sleep(void)
      * tick 一直冻结 (vTaskDelay 等会挂死) */
     sdk_timer_resume();
     if (pm_state_get() == PM_STATE_WORKING) {
-        /* 复用现有链路: 恢复工作态 10ms/lat40 参数, 无需重启广播 */
-        pm_conn_params_set_working();
+        /* 复用现有链路: 不能在此唤醒调用栈里直接发 L2CAP 更新（实机无回报），
+         * 改由主循环上下文的 50ms sdk 定时器延时请求工作态 10~11.25ms/lat40。 */
+        ble_gap_schedule_working_restore();
     } else {
         /*
          * 模式B(复用栈): 不再重建 GATT 服务表。重建依赖 gatts_svc_delete
@@ -418,14 +422,6 @@ void pm_state_transition(pm_state_t new_state)
     /* ----- 退出旧状态 ----- */
     switch (old_state) {
         case PM_STATE_STANDBY:
-            /*
-             * 目标不是 SLEEP 时恢复工作态连接参数；目标 SLEEP 时只恢复
-             * 外设/时钟/TIM1/SPI1/SPI2/USART1（pm_clk_off 门控掉的时钟必须
-             * 在休眠前恢复，否则唤醒后 BLE 栈挂死→看门狗复位），不恢复
-             * 10ms 连接参数——保持连接休眠继续用待机参数。
-             * 进 SLEEP 前需再次暂停 sdk 定时器: WFI 有 pending 定时器
-             * 会被每 8ms 唤醒 (休眠瞬间自动唤醒的根源)。
-             */
             if (new_state == PM_STATE_SLEEP) {
                 pm_standby_exit_for_sleep();
                 sdk_timer_pause();
@@ -459,7 +455,7 @@ void pm_state_transition(pm_state_t new_state)
             pm_enter_standby();
             break;
         case PM_STATE_SLEEP:
-            pm_enter_sleep();
+            pm_enter_sleep(old_state);
             break;
         default:
             /* 非法状态，回退 */

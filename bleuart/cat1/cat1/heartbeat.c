@@ -2,7 +2,7 @@
  * @file    heartbeat.c
  * @brief   服务器心跳实现 — 周期唤醒 MCU + CAT1 上电建链报活
  *
- * 计时: app_now_ms() (sdk_timer_get_current_ms) 单调毫秒计数,
+ * 计时: app_now_ms()（gmem.c 扩展的 32 位毫秒时基，约 49.7 天回绕）单调毫秒计数,
  *       在 br_sleep 深睡期间由 SDK 做睡眠补偿持续推进 (待机态 90s
  *       超时已验证), 休眠态噪音唤醒(~1-2s)时检查 — 见 heartbeat.h。
  */
@@ -27,6 +27,13 @@ static uint32_t s_next_due_ms;
 /** 到期未发标志: 到期时 CAT1/OTA 忙则挂起, 业务一结束立刻补发 */
 static uint8_t s_pending;
 
+/**
+ * 心跳周期上限（秒）。到期判断 (int32_t)(app_now_ms() - s_next_due_ms) >= 0
+ * 只在周期 < 2^31 ms 时成立，故取最大整秒 2147483 s（≈24.8 天）；
+ * 超过则截断并打日志，避免周期大于半量程时提前一半触发。
+ */
+#define HEARTBEAT_PERIOD_MAX_S  2147483ul
+
 void heartbeat_init(void)
 {
     s_period_ms = HEARTBEAT_DEFAULT_PERIOD_MS;
@@ -48,11 +55,11 @@ void heartbeat_set_period_s(uint32_t period_s)
     /* 服务器下发心跳间隔 (响应数据ID 6, 单位秒; 0=关闭) */
     uint32_t new_period_ms;
 
-    /* V1.3: 数据ID6 为 4 字节，秒→毫秒换算需防溢出（上限 4294967 s ≈ 49 天） */
-    if (period_s > 4294967ul) {
-        co_printf("[HB] period %lu s clamped to 4294967 s\r\n",
-                  (unsigned long)period_s);
-        period_s = 4294967ul;
+    /* V1.3: 数据ID6 为 4 字节；上限受到期判断的有符号 32 位差值限制（不是 49 天） */
+    if (period_s > HEARTBEAT_PERIOD_MAX_S) {
+        co_printf("[HB] period %lu s clamped to %lu s\r\n",
+                  (unsigned long)period_s, (unsigned long)HEARTBEAT_PERIOD_MAX_S);
+        period_s = HEARTBEAT_PERIOD_MAX_S;
     }
     new_period_ms = period_s * 1000u;
 

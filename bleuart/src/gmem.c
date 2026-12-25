@@ -3,6 +3,7 @@
 #include "gmem.h"
 #include "app_heap.h"
 #include "br_timer.h"
+#include "br1601x.h"    /* 设备头文件 + core_cm0：__get_PRIMASK / __disable_irq / __set_PRIMASK */
 
 /* 这四个是链接符号，不是普通变量：
  *   Stack_Mem     MCU_STACK 区起点（startup 里 `Stack_Mem SPACE Stack_Size`，1KB）
@@ -29,10 +30,41 @@ void initialGmem(void)
 	bleAdvStat = 0;
 }
 
+/*
+ * sdk_timer_get_current_ms() 底层是 BLE 核 28 位半时隙计数（312.5us/格），
+ * 换算成毫秒后每 0x05000000 ms（83,886,080 ms，约 23h18m06s）就回绕一次，
+ * 不是 32 位毫秒。全工程按 32 位毫秒（约 49.7 天回绕）写超时/心跳，这里把
+ * 每次 0x05000000 回绕累加进 s_app_now_ms，对外提供真正的 32 位毫秒时基。
+ * 两次调用间隔需小于 0x05000000 ms；主循环/休眠检查均远小于该值。
+ * 读取与更新在屏蔽中断下完成，任务与中断并发调用不会丢回绕边沿。
+ */
+/* BEGIN: extended app_now_ms timebase (tools/test_timebase.py extracts this block) */
+#define APP_NOW_RAW_WRAP   0x05000000u
+
+static uint32_t s_app_now_ms;
+static uint32_t s_app_now_raw;
+
 uint32_t app_now_ms(void)
 {
-	return sdk_timer_get_current_ms();
+	uint32_t primask = __get_PRIMASK();
+	uint32_t raw;
+	uint32_t delta;
+	uint32_t now;
+
+	__disable_irq();
+	raw = sdk_timer_get_current_ms();
+	if (raw >= s_app_now_raw) {
+		delta = raw - s_app_now_raw;
+	} else {
+		delta = (APP_NOW_RAW_WRAP - s_app_now_raw) + raw;
+	}
+	s_app_now_ms += delta;
+	s_app_now_raw = raw;
+	now = s_app_now_ms;
+	__set_PRIMASK(primask);
+	return now;
 }
+/* END: extended app_now_ms timebase */
 
 /* SRAM 保留区（见 startup_br1601x.s / ble_dtss.sct）32 字节，布局：
  *   [0] 0x2000BBE0 = HardFault magic

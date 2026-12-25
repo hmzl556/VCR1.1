@@ -93,7 +93,7 @@ static uint8_t  s_silent_rebuild_pending;
 
 static uint32_t rc_cat1_now_ms(void)
 {
-	return sdk_timer_get_current_ms();
+	return app_now_ms();
 }
 
 static void rc_cat1_inflight_6868_clear(void);

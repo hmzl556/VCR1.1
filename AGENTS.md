@@ -57,6 +57,8 @@ python tools\test_manual_upgrade_check.py
 python tools\test_rc_hs.py         # RC-HS1 握手
 python tools\test_voice_transport.py
 python tools\test_audio_dc.py      # 语音起音直流去除（PcmRemoveDc）
+python tools\test_timebase.py      # app_now_ms 32 位扩展时基（28 位 23.3h 回绕累加）
+python tools\test_time_sync.py     # 时间锚点/上报时间，32 位毫秒回绕
 python tools\check_static.py       # 静态分析，12 条诊断是基线，不许变多
 ```
 

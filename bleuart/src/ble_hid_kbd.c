@@ -6,7 +6,7 @@
 #include "ble_hid_kbd.h"
 #include "co_printf.h"
 #include "pm_state.h"       /* 电源管理 — 对端数据活动通知 */
-#include "br_timer.h"    /* sdk_timer_get_current_ms */
+#include "gmem.h"        /* app_now_ms */
 #include "ble_key_file.h"   /* 下载的 blestb 蓝牙键值（P4） */
 
 
@@ -556,7 +556,7 @@ void hid_kbd_send_report(peer_t peer, uint8_t rpt_id, uint8_t rpt_type, const ui
         co_printf("[HID  ] HID Report IN notify ret=%d\n", ret);
         {
             extern volatile uint32_t g_last_ble_ms;
-            g_last_ble_ms = sdk_timer_get_current_ms();
+            g_last_ble_ms = app_now_ms();
         }
         return;
     }

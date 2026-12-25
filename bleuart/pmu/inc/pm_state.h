@@ -47,8 +47,8 @@ extern "C" {
 typedef enum {
     PM_STATE_PAIRING      = 0,  /* 配对态：可发现可连接广播，等待新设备配对     */
     PM_STATE_RECONNECTING = 1,  /* 回连态：不可发现可连接广播，等待已知设备回连 */
-    PM_STATE_WORKING      = 2,  /* 工作态：已连接，全功能运行，小连接间隔        */
-    PM_STATE_STANDBY      = 3,  /* 待机态：已连接但无业务，大连接间隔省电        */
+    PM_STATE_WORKING      = 2,  /* 工作态：已连接，全功能运行，小连接间隔          */
+    PM_STATE_STANDBY      = 3,  /* 待机态：已连接但无业务，大连接间隔省电          */
     PM_STATE_SLEEP        = 4,  /* 休眠态：深睡极低功耗；已连接时保持链路，未连接时不广播 */
     PM_STATE_SILENT       = 5,  /* 静默态：CPU运行无广播，等待组合键触发配对/回连 */
 } pm_state_t;
@@ -92,7 +92,7 @@ pm_state_t pm_state_get(void);
  * @brief  状态转换（内部函数，也可由外部强制触发）
  * @param  new_state  目标状态
  * @note   此函数会执行进入/退出状态的硬件操作
- *         （如待机态切换连接参数、休眠态进入 Sleep 模式等）
+ *         （如待机态关闭非必要外设、休眠态进入 Sleep 模式等）
  */
 void pm_state_transition(pm_state_t new_state);
 

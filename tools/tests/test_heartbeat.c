@@ -30,4 +30,12 @@ int main(void){uint32_t due;unsigned n;
  powered=0;ready=0;heartbeat_set_period_s(1);now_ms=s_next_due_ms;heartbeat_poll();n=power_calls;
  for(unsigned j=0;j<10;j++){now_ms=s_next_due_ms;heartbeat_poll();assert(s_pending==2&&power_calls==n);}
  powered=0;heartbeat_poll();assert(!heartbeat_pending());
- puts("heartbeat: unchanged period, standby deferral, OTA/CAT1 exclusion, setup protection, queue-full retry, cellinfo gate, disable, clock wrap PASS");return 0;}
+ /* 86400 s (24 h) expires exactly at 24 h: longer than the old 23.3 h raw clock wrap. */
+ now_ms=1000u;heartbeat_set_period_s(86400ul);due=s_next_due_ms;
+ assert(due==1000u+86400000u);
+ now_ms=due-1u;assert(!heartbeat_due());now_ms=due;assert(heartbeat_due());
+ /* Above the signed 32-bit limit the period clamps to 2147483 s (~24.8 days), not ~49 days. */
+ now_ms=500u;heartbeat_set_period_s(4294967ul);
+ assert(heartbeat_get_period_s()==2147483u);assert(s_next_due_ms==500u+2147483000u);
+ now_ms=s_next_due_ms-1u;assert(!heartbeat_due());now_ms=s_next_due_ms;assert(heartbeat_due());
+ puts("heartbeat: unchanged period, standby deferral, OTA/CAT1 exclusion, setup protection, queue-full retry, cellinfo gate, disable, clock wrap, 86400s period, signed-limit clamp PASS");return 0;}

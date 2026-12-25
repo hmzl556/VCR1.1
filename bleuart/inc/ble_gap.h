@@ -45,15 +45,26 @@ peer_t ble_gap_get_peer(void);
 
 /** 获取协商后的 ATT MTU（未协商时为 23，键值下载要求 ≥139） */
 uint16_t ble_gap_get_mtu(void);
+/* 当前对端最近一次链路层数据长度事件的 TX octets；未收到事件时为 0。 */
+uint16_t ble_gap_get_tx_octets(void);
+
+/* 请求语音工作态参数，结果由 GAP 事件异步更新。 */
+void ble_gap_request_voice_interval(void);
+/* 休眠唤醒保留连接后由主循环延时恢复工作态参数（不在唤醒调用栈里直接发请求）。 */
+void ble_gap_schedule_working_restore(void);
+/* 已确认间隔 ≤23.75 ms（19 单位）才就绪；间隔未知(0)按未就绪等待；厂测始终就绪。 */
+bool ble_gap_voice_interval_ready(void);
 
 void ble_gap_process_disconnect_pending(void);
 
 /** 休眠唤醒后重建 GATT 服务表 (触发 Service Changed, 使 STB 失效缓存重订阅) */
 
-// LED 指示：配对中蓝灯持续快闪，配对成功后慢闪三下（外壳背面说明）
+// LED 指示：配对中蓝灯持续快闪，绑定成功后慢闪三下；识别到厂测工装后熄灭（外壳背面说明）
 void ble_gap_led_indicate(void);
 /* 重启配对指示灯状态机（回到熄灭），供重复配对时调用（详见 ble_gap.c 注释） */
 void ble_gap_pairing_led_restart(void);
+/* 厂测工装已发来 F7 56 46 厂测帧：停止配对快闪并熄灭，断开或重新配对后恢复 */
+void ble_gap_pairing_led_hold(void);
 /* 已连接+已绑定时再按配对组合键的反馈：蓝灯慢闪两下（保持原配对，同 §7.2 配对成功口径） */
 void ble_gap_pairing_led_ok(void);
 

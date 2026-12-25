@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $out = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
 if (!$HostOnly) { & (Join-Path $PSScriptRoot 'sbc_decoder\build.ps1') }
-$source = @('Program.cs','FactorySupport.cs','FactoryWorkflow.cs','FactoryDashboard.cs','RssiSampling.cs','StationRecords.cs','RemoteKeyPanel.cs','WaveformView.cs','WavePlayback.cs','ProjectListView.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ })
+$source = @('Program.cs','FactorySupport.cs','FactoryWorkflow.cs','FactoryDashboard.cs','FirmwarePage.cs','FirmwareTransfer.cs','RssiSampling.cs','StationRecords.cs','StationConfigDialog.cs','RemoteKeyPanel.cs','WaveformView.cs','WavePlayback.cs','ProjectListView.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ })
 $remote = Join-Path $PSScriptRoot 'assets\RemoteReference.png'
 $icon = Join-Path $PSScriptRoot 'assets\VCRFactory.ico'
 $stamp = [DateTime]::Now.ToString('yyyyMMddHHmm',[Globalization.CultureInfo]::InvariantCulture)

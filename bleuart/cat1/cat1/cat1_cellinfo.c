@@ -11,7 +11,7 @@
  */
 #include "cat1_cellinfo.h"
 #include "cat1_udp_config.h"
-#include "br_timer.h"
+#include "gmem.h"
 #include "co_printf.h"
 
 #include <stdlib.h>
@@ -57,7 +57,7 @@ void cat1_cellinfo_request(void)
 	if (s_state == CAT1_CELLINFO_REQUESTED || s_state == CAT1_CELLINFO_RUNNING) {
 		return;     /* 已有请求在进行 */
 	}
-	now = sdk_timer_get_current_ms();
+	now = app_now_ms();
 	if ((s_state == CAT1_CELLINFO_DONE_OK || s_state == CAT1_CELLINFO_DONE_FAIL)
 	    && (uint32_t)(now - s_done_ms) < CELLINFO_REUSE_MS) {
 		return;     /* 刚采到的样本，直接复用 */
@@ -72,7 +72,7 @@ void cat1_cellinfo_poll(void)
 
 	switch (s_state) {
 	case CAT1_CELLINFO_REQUESTED:
-		now = sdk_timer_get_current_ms();
+		now = app_now_ms();
 		if ((uint32_t)(now - s_req_ms) >=
 		    (CAT1_CELLINFO_AT_WAIT_MS + CELLINFO_GIVEUP_EXTRA_MS)) {
 			co_printf("[CELL] request timeout, give up\r\n");
@@ -92,7 +92,7 @@ void cat1_cellinfo_poll(void)
 		return;
 
 	case CAT1_CELLINFO_RUNNING:
-		now = sdk_timer_get_current_ms();
+		now = app_now_ms();
 		if ((uint32_t)(now - s_cmd_ms) >=
 		    (CAT1_CELLINFO_AT_WAIT_MS + CELLINFO_GIVEUP_EXTRA_MS)) {
 			co_printf("[CELL] AT stuck, force fail\r\n");
@@ -127,7 +127,7 @@ void cat1_cellinfo_on_result(cat1_modem_result_t mr)
 		ok = 0u;
 	}
 
-	s_done_ms = sdk_timer_get_current_ms();
+	s_done_ms = app_now_ms();
 	s_state = (ok != 0u) ? CAT1_CELLINFO_DONE_OK : CAT1_CELLINFO_DONE_FAIL;
 
 #if CAT1_UDP_TXRX_LOG_ENABLE

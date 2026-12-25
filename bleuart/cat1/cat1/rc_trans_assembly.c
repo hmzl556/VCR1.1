@@ -17,6 +17,10 @@
 #define RC_TRANS_OFF_PAYLOAD     14u
 #define RC_TRANS_HDR_MIN         17u
 
+/* 1=逐字节打印 TRANS payload 和整帧 raw（联调抓包用）；0=关闭，仅保留
+ * TRANS rx len 与字段摘要（Magic/FrameLen/PackIndex/Sub/PayloadLen/CRC）。 */
+#define RC_TRANS_HEX_LOG_ENABLE  0u
+
 static uint8_t  s_slot_used[RC_TRANS_MAX_SUBPACK];
 static uint8_t  s_slot_len[RC_TRANS_MAX_SUBPACK];
 static uint8_t  s_slot_data[RC_TRANS_MAX_SUBPACK][RC_TRANS_PAYLOAD_MAX];
@@ -100,8 +104,10 @@ static void rc_trans_clear_slots(void)
  */
 static void rc_trans_log_rx(const uint8_t *val, uint16_t len)
 {
+#if RC_TRANS_HEX_LOG_ENABLE
     uint16_t i;
     uint16_t dump_len;
+#endif
     uint16_t frame_len;
     uint32_t pack_index;
     uint8_t sub_index;
@@ -129,6 +135,7 @@ static void rc_trans_log_rx(const uint8_t *val, uint16_t len)
                   (unsigned)sub_index,
                   (unsigned)payload_len,
                   (unsigned)recv_crc);
+#if RC_TRANS_HEX_LOG_ENABLE
         if (payload_len > 0u &&
             (uint16_t)(RC_TRANS_OFF_PAYLOAD + payload_len) <= len)
         {
@@ -139,8 +146,10 @@ static void rc_trans_log_rx(const uint8_t *val, uint16_t len)
             }
             co_printf("\r\n");
         }
+#endif
     }
 
+#if RC_TRANS_HEX_LOG_ENABLE
     dump_len = len;
     if (dump_len > RC_TRANS_FRAME_MAX)
     {
@@ -152,6 +161,7 @@ static void rc_trans_log_rx(const uint8_t *val, uint16_t len)
         co_printf(" %02X", (unsigned)val[i]);
     }
     co_printf("\r\n");
+#endif
 }
 
 static void rc_trans_fail(peer_t peer, uint8_t result, uint32_t pack_index)

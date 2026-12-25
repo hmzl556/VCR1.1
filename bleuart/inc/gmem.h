@@ -12,7 +12,12 @@ extern uint8_t bleConnectOk;
 extern uint8_t bleSendEn;
 extern uint8_t bleAdvStat;
 
-/** 全系统统一毫秒时基（sdk_timer，单调递增） */
+/**
+ * 全系统统一 32 位毫秒时基（约 49.7 天回绕，无符号差值回绕安全）。
+ * gmem.c 把 sdk_timer_get_current_ms() 的 28 位半时隙时钟（约 23.3 小时回绕）
+ * 累加扩展成 32 位毫秒；超过 23.3 小时的计时一律用本函数，不要直接调用
+ * sdk_timer_get_current_ms()。
+ */
 uint32_t app_now_ms(void);
 
 /**

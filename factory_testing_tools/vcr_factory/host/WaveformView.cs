@@ -15,7 +15,7 @@ namespace VcrFactory {
         readonly Button full=new Button {Text="全览",Width=47,AccessibleName="显示完整波形"};
         double[] samples;
         Bitmap trace;
-        int first, visible, position;
+        int first, visible, position, liveElapsed=-1;
         const int MinimumZoomSamples=AudioMetrics.SampleRate/10;
 
         public WaveformView() {
@@ -53,6 +53,7 @@ namespace VcrFactory {
         public double[] Recording {get; private set;}
         public bool HasRecording {get {return Recording!=null && Recording.Length>0;}}
         public int Position {get {return position;}}
+        internal string TimeText {get {return time.Text;}}
 
         public void SetLiveSamples(double[] data) {
             samples=data;
@@ -60,8 +61,15 @@ namespace VcrFactory {
             InvalidateTrace();
         }
 
+        public void SetLiveElapsed(int samples) {
+            if(HasRecording || samples==liveElapsed)return;
+            liveElapsed=samples;
+            time.Text=samples<0?"—":"已录 "+FormatTime(samples);
+        }
+
         public void SetRecording(double[] data) {
             Recording=samples=data;
+            liveElapsed=-1;
             position=0;
             progress.Value=0;
             progress.Maximum=HasRecording?Recording.Length:1;

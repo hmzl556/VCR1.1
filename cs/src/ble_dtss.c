@@ -7,9 +7,11 @@
 #include "gatt.h"
 #include "co_printf.h"
 #include "ble_dtss.h"
+#include "ble_gap.h"
 #include "hogp.h"
 #include "gmem.h"
 #include "userhard.h"
+#include "br1601x.h"
 #include "app_voice_ctrl.h"
 #include "app_keyscan.h"
 #include "key_ids.h"
@@ -30,10 +32,12 @@
 /* VCR factory protocol v2. Commands F7 56 46 op; responses F7 56 46 op data.
  * Physical MENU+LEFT must be held when ARM is received on the current peer.
  * K18+K19 share PB8 and produce zero scan data; K18+K8 is verified on hardware.
- * Factory session bypasses normal business/network polling and resets on exit.
+ * Factory session holds blue LED2 on, bypasses normal business/network polling,
+ * and turns LED2 off before resetting on exit.
  * No new GATT service or persistent configuration is allocated. */
 enum { FT_ARM=1, FT_VERSION, FT_KEYS, FT_BAT, FT_IR, FT_AT, FT_SIM,
-       FT_VOICE_START, FT_VOICE_STOP, FT_EXIT, FT_IR_STB, FT_KEY=0x83, FT_ERROR=0xFF };
+       FT_VOICE_START, FT_VOICE_STOP, FT_EXIT, FT_IR_STB, FT_CHIPID=0x0D,
+       FT_KEY=0x83, FT_ERROR=0xFF };
 static struct {
     uint32_t expires, boot_ms;
     uint8_t active, cmd, phase, last_key, keys, baud;
@@ -61,6 +65,7 @@ static int ft_request(const gatt_chr_val_write_req_t *in)
     if (in->val_len != 4u || memcmp(in->val,"\xF7VF",3u)) return 0;
     cmd=in->val[3];
     if (in->peer != ble_gap_get_peer() || !ble_dtss_is_subscribed()) return 1;
+    ble_gap_pairing_led_hold();
     if (cmd==FT_ARM && !ft.active) {
         uint8_t diag[10]; /* rejected op, reason bits, KEYDATA0/1 little endian */
         KEYSCAN_ReadKeyData(hw);
@@ -79,13 +84,15 @@ static int ft_request(const gatt_chr_val_write_req_t *in)
             return 1;
         }
         ft.active=1; ft.cmd=cmd; ft.expires=app_now_ms()+600000u;
-    } else if (ft.active && !ft.cmd && cmd>=FT_VERSION && cmd<=FT_IR_STB) {
+    } else if (ft.active && !ft.cmd &&
+               ((cmd>=FT_VERSION && cmd<=FT_IR_STB) || cmd==FT_CHIPID)) {
         ft.cmd=cmd; ft.expires=app_now_ms()+600000u;
     }
     return 1;
 }
 
-/* Main BLE task only. AT uses the existing nonblocking RX engine; no UDP setup.
+/* Main BLE task only. ARM turns blue LED2 on; disconnect, timeout or EXIT
+ * turns it off before reset. AT uses the existing nonblocking RX engine; no UDP setup.
  * Fresh SIM response is copied in two <=20-byte notifications. */
 int vcr_factory_poll(void)
 {
@@ -97,6 +104,7 @@ int vcr_factory_poll(void)
     if (!ft.active) return 0;
     now=app_now_ms();
     if (!ble_gap_get_peer() || (int32_t)(now-ft.expires)>=0 || ft.cmd==FT_EXIT) {
+        CLRLED2;
         rc_cat1_power_down();
         NVIC_SystemReset();
         return 1;
@@ -115,6 +123,7 @@ int vcr_factory_poll(void)
             gap_set_bondable(false); /* Factory SMP uses temporary encryption, not a stored bond. */
             (void)voice_ctrl_post_stop();
             bleConnectOk=0xA6U;
+            SETLED2;
             ft.keys=0; ft.last_key=0; ft.phase=1;
         }
         if (ft_send(FT_ARM,NULL,0)) ft.cmd=ft.phase=0;
@@ -122,6 +131,12 @@ int vcr_factory_poll(void)
     case FT_VERSION:
         if (ft_send(FT_VERSION,(const uint8_t *)RC_READ_VAL_DEVICE_SW_VERSION,8u)) ft.cmd=0;
         break;
+    case FT_CHIPID: {
+        uint8_t *uuid=SystemGetUUID();
+        if (!uuid) { ft_error(FT_CHIPID); break; }
+        if (ft_send(FT_CHIPID,uuid,16u)) ft.cmd=0;
+        break;
+    }
     case FT_KEYS:
         if (!app_keyscan_any_pressed() && ft_send(FT_KEYS,NULL,0)) {
             ft.keys=1; ft.last_key=0; ft.cmd=0;

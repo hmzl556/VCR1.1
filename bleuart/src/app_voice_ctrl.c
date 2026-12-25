@@ -7,10 +7,16 @@
 #include "ble_gap.h"
 #include "task_keyscan.h"
 #include "pm_state.h"       /* 电源管理 — 语音活动通知 */
+#include "gmem.h"
+
+#define VOICE_LINK_RETRY_MS 600U
+#define VOICE_LINK_WAIT_MS  1500U
 
 static QueueHandle_t s_voice_cmd_queue = NULL;
 static StaticQueue_t s_voice_cmd_queue_struct;
 static uint8_t s_voice_cmd_queue_storage[4U * sizeof(uint8_t)];
+static uint32_t s_voice_wait_start_ms;
+static uint8_t s_voice_link_wait; /* 1：等待首次请求，2：等待重试 */
 
 void voice_ctrl_init(void)
 {
@@ -63,11 +69,36 @@ void voice_ctrl_process_pending(void)
                     continue;
                 }
             }
-            /* 通知PM：语音开始传输，重置空闲计时器/退出待机态 */
+            if (s_voice_link_wait || g_audio_pcm_enabled) continue;
+            /* 保持工作态；慢链路先等待 GAP 确认，再开启采集。 */
             pm_activity_notify(PM_ACTIVITY_VOICE);
-            Audio_Pcm_Start();
+            ble_gap_request_voice_interval();
+            if (ble_gap_voice_interval_ready()) {
+                Audio_Pcm_Start();
+            } else {
+                s_voice_wait_start_ms = app_now_ms();
+                s_voice_link_wait = 1U;
+            }
         } else if (cmd == VOICE_CMD_STOP) {
+            s_voice_link_wait = 0U;
             Audio_Pcm_Stop();
+        }
+    }
+
+    if (s_voice_link_wait) {
+        uint32_t elapsed = app_now_ms() - s_voice_wait_start_ms;
+        if (ble_gap_get_peer() == NULL || udp_ota_session_busy() || task_keyscan_ir_busy() ||
+            ble_dtss_ready_channels() != (BLE_DTSS_DATA_READY | BLE_DTSS_CTRL_READY)) {
+            s_voice_link_wait = 0U;
+        } else if (elapsed >= VOICE_LINK_WAIT_MS) {
+            s_voice_link_wait = 0U;
+            co_printf("[VOICE] start blocked: slow BLE\r\n");
+        } else if (ble_gap_voice_interval_ready()) {
+            s_voice_link_wait = 0U;
+            Audio_Pcm_Start();
+        } else if (s_voice_link_wait == 1U && elapsed >= VOICE_LINK_RETRY_MS) {
+            s_voice_link_wait = 2U;
+            ble_gap_request_voice_interval();
         }
     }
 }

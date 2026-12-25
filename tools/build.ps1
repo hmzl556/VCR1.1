@@ -9,6 +9,8 @@ $process = Start-Process -FilePath $Keil -ArgumentList @('-r',('"'+$project+'"')
 $buildText = [IO.File]::ReadAllText($log, [Text.Encoding]::GetEncoding(936))
 if ($buildText -notmatch '0 Error\(s\),') { throw "Build failed; inspect $log (exit $($process.ExitCode))" }
 $map = [IO.File]::ReadAllText((Join-Path $root 'bleuart\prj\Listings\ble.map'))
+if ($map -notmatch 'Load Region LR_IROM1 \(Base: 0x01004000, Size: 0x([0-9a-fA-F]+), Max: 0x([0-9a-fA-F]+),') { throw 'Missing load region LR_IROM1 in linker map' }
+if ([Convert]::ToUInt32($Matches[1],16) -gt [Convert]::ToUInt32($Matches[2],16)) { throw 'LR_IROM1 exceeds APP1 load budget (would overlap APP2)' }
 foreach ($region in @(@('ER_IROM1',0x0103B000), @('RW_IRAM0',0x20004000), @('RW_IRAM1',0x2000BBE0), @('MCU_STACK',0x2000C000))) {
     $pattern = 'Execution Region '+$region[0]+' \(Exec base: 0x([0-9a-fA-F]+), Load base: 0x[0-9a-fA-F]+, Size: 0x([0-9a-fA-F]+),'
     if ($map -notmatch $pattern) { throw "Missing region in linker map: $($region[0])" }

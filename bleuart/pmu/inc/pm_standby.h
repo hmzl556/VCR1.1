@@ -18,7 +18,7 @@ void pm_standby_enter(void);
 
 /**
  * @brief  退出待机态
- * @note   恢复 BLE 连接参数（10ms/lat40）、恢复外设
+ * @note   请求 BLE 工作态连接参数（10~11.25ms/lat40）、恢复外设
  */
 void pm_standby_exit(void);
 
@@ -36,8 +36,8 @@ void pm_standby_exit_for_sleep(void);
 void pm_conn_params_set_standby(void);
 
 /**
- * @brief  应用工作态 BLE 连接参数（10ms/lat40）
- * @note   已连接时调用；休眠保持连接唤醒后恢复低延迟
+ * @brief  应用工作态 BLE 连接参数（10~11.25ms/lat40）
+ * @note   语音启动或待机退出时调用
  */
 void pm_conn_params_set_working(void);
 

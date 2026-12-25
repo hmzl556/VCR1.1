@@ -1,8 +1,9 @@
 from pathlib import Path
 import shutil
+import sys
 
 HERE = Path(__file__).resolve().parent
-DEMO = HERE / "keil" / "demo" / "ble" / "dt_sdk"
+DEMO = (Path(sys.argv[1]) if len(sys.argv)>1 else HERE / "keil") / "demo" / "ble" / "dt_sdk"
 SRC = DEMO / "user" / "src"
 
 def replace(path, old, new):

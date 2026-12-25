@@ -7,7 +7,7 @@
 #include "cat1_usart1.h"
 #include "cat1_udp_config.h"
 #include "co_printf.h"
-#include "br_timer.h"
+#include "gmem.h"
 #include "cat1_time_sync.h"
 #include "rc_hs.h"
 
@@ -152,14 +152,10 @@ static void cat1_ecsonmi_pending_clear(void);
 static void cat1_socket_mark_gone(const char *reason);
 static int cat1_parse_cme_err(const char *line);
 
+/* app_now_ms() 是 32 位毫秒时基（49.7 天回绕），无符号差值回绕安全 */
 static uint32_t cat1_ms_elapsed(uint32_t since_ms)
 {
-	uint32_t now_ms = sdk_timer_get_current_ms();
-
-	if (now_ms >= since_ms) {
-		return now_ms - since_ms;
-	}
-	return (0xFFFFFFFFu - since_ms) + now_ms + 1u;
+	return app_now_ms() - since_ms;
 }
 
 static void cat1_ecsonmi_pending_clear(void)
@@ -356,7 +352,7 @@ static int cat1_ecsorf_try_parse_data_line(const char *line)
 					if (s_ecsonmi_extra > 0u) {
 						s_ecsonmi_extra--;
 						s_ecsonmi_pending = 1u;
-						s_ecsonmi_at_ms = sdk_timer_get_current_ms();
+						s_ecsonmi_at_ms = app_now_ms();
 					} else {
 						s_ecsonmi_pending = 0u;
 						s_ecsonmi_len = 0u;
@@ -481,7 +477,7 @@ static int cat1_ecsorf_try_parse_data_line(const char *line)
 	if (s_ecsonmi_extra > 0u) {
 		s_ecsonmi_extra--;
 		s_ecsonmi_pending = 1u;
-		s_ecsonmi_at_ms = sdk_timer_get_current_ms();
+		s_ecsonmi_at_ms = app_now_ms();
 		/* s_ecsonmi_len 保留最近一次 URC 声明长度 */
 	} else {
 		s_ecsonmi_pending = 0u;
@@ -504,7 +500,7 @@ static void cat1_on_ecsonmi(uint16_t len)
 		if (s_ecsonmi_extra < 8u) {
 			s_ecsonmi_extra++;
 			s_ecsonmi_len = len;
-			s_ecsonmi_at_ms = sdk_timer_get_current_ms();
+			s_ecsonmi_at_ms = app_now_ms();
 			CAT1_UDP_LOG("[CAT1 UDP] ECSONMI queued extra=%u len=%u\r\n",
 			          (unsigned)s_ecsonmi_extra, (unsigned)len);
 		} else {
@@ -514,7 +510,7 @@ static void cat1_on_ecsonmi(uint16_t len)
 	}
 	s_ecsonmi_pending = 1u;
 	s_ecsonmi_len = len;
-	s_ecsonmi_at_ms = sdk_timer_get_current_ms();
+	s_ecsonmi_at_ms = app_now_ms();
 	s_ecsorf_empty_retry = 0u;
 	s_ecsorf_mismatch_retry = 0u;
 	s_ecsorf_wait_retry = 0u;
@@ -684,7 +680,7 @@ static void cat1_ecsorf_schedule_empty_retry(void)
 	s_at_got_ok = 0u;
 	s_at_line_len = 0u;
 	s_at_phase = AT_PHASE_WAIT_DOWNLINK;
-	s_ecsorf_retry_at_ms = sdk_timer_get_current_ms();
+	s_ecsorf_retry_at_ms = app_now_ms();
 	s_ecsorf_wait_retry = 1u;
 }
 
@@ -756,7 +752,7 @@ static void cat1_ecsorf_arm_delay(void)
 	if (s_ecsorf_empty_retry == 0u) {
 		return;
 	}
-	s_ecsorf_retry_at_ms = sdk_timer_get_current_ms();
+	s_ecsorf_retry_at_ms = app_now_ms();
 	s_ecsorf_wait_retry = 1u;
 	s_at_got_ok = 0u;
 	s_at_line_len = 0u;
@@ -783,7 +779,7 @@ static void cat1_modem_begin_wait(char *rsp, unsigned cap, uint8_t allow_error,
 {
 	s_at_active = 1u;
 	s_at_phase = AT_PHASE_WAIT_OK;
-	s_at_start_ms = sdk_timer_get_current_ms();
+	s_at_start_ms = app_now_ms();
 	s_at_ok_at_ms = 0u;
 	s_at_allow_error = allow_error;
 	s_at_wait_after_ok_ms = wait_after_ok_ms;
@@ -837,7 +833,7 @@ static void cat1_ecso_try_start_ecsorf_read(void)
 	} else if (s_idle_ecsorf_active == 0u) {
 		s_idle_ecsorf_active = 1u;
 		s_at_active = 1u;
-		s_at_start_ms = sdk_timer_get_current_ms();
+		s_at_start_ms = app_now_ms();
 		s_at_total_wait_ms = CAT1_AT_TOTAL_WAIT_MS;
 		s_at_allow_error = 0u;
 		s_at_wait_after_ok_ms = 0u;
@@ -907,7 +903,7 @@ static cat1_modem_result_t cat1_modem_process_byte(uint8_t b)
 
 		if (s_at_line_len == 2u && s_modem_line[0] == 'O' && s_modem_line[1] == 'K') {
 			s_at_got_ok = 1u;
-			s_at_ok_at_ms = sdk_timer_get_current_ms();
+			s_at_ok_at_ms = app_now_ms();
 			if (s_at_phase == AT_PHASE_WAIT_ECSORF) {
 				return cat1_ecsorf_handle_empty_ok();
 			}
@@ -1171,7 +1167,7 @@ int cat1_skt_udp_poll_recv(uint8_t *pdu, uint16_t pdu_cap, uint16_t *pdu_len)
 			if (s_sock_id != 255u && s_ecsonmi_extra > 0u) {
 				s_ecsonmi_extra--;
 				s_ecsonmi_pending = 1u;
-				s_ecsonmi_at_ms = sdk_timer_get_current_ms();
+				s_ecsonmi_at_ms = app_now_ms();
 			} else {
 				cat1_ecsonmi_pending_clear();
 			}
@@ -1234,7 +1230,7 @@ static int cat1_baud_retry(void)
 {
     if (++s_baud_round >= CAT1_BAUD_ROUNDS) return cat1_baud_fail();
     if (cat1_baud_set_local(CAT1_MODEM_BAUD_FALLBACK) != 0) return cat1_baud_fail();
-    s_baud_changed_ms = sdk_timer_get_current_ms();
+    s_baud_changed_ms = app_now_ms();
     s_baud_phase = BAUD_SYNC_RUN_SETTLE;
     return CAT1_SETUP_BUSY;
 }
@@ -1247,7 +1243,7 @@ static int cat1_baud_finish(void)
 {
     co_printf("[CAT1] baud %u ready, sync=%u ms\r\n",
               (unsigned)s_baud_local,
-              (unsigned)(sdk_timer_get_current_ms() - s_baud_started_ms));
+              (unsigned)(app_now_ms() - s_baud_started_ms));
 #if CAT1_BAUD_DIAG_DUMP
     if (s_baud_diag_done == 0U) {
         s_baud_diag_done = 1U;
@@ -1287,7 +1283,7 @@ static int cat1_baud_verify_failed(void)
         s_baud_fallback = 1U;
         s_baud_target   = s_baud_known;
         if (cat1_baud_set_local(s_baud_known) != 0) return cat1_baud_fail();
-        s_baud_changed_ms = sdk_timer_get_current_ms();
+        s_baud_changed_ms = app_now_ms();
         s_baud_phase = BAUD_SYNC_RUN_SETTLE;
         return CAT1_SETUP_BUSY;
     }
@@ -1297,7 +1293,7 @@ static int cat1_baud_verify_failed(void)
         s_baud_target   = CAT1_MODEM_BAUD_FALLBACK;
         s_baud_round    = 0U;
         if (cat1_baud_set_local(9600U) != 0) return cat1_baud_fail();
-        s_baud_changed_ms = sdk_timer_get_current_ms();
+        s_baud_changed_ms = app_now_ms();
         s_baud_phase = BAUD_SYNC_BOOT_SETTLE;
         return CAT1_SETUP_BUSY;
     }
@@ -1307,7 +1303,7 @@ static int cat1_baud_verify_failed(void)
 static int cat1_baud_sync_step(void)
 {
     cat1_modem_result_t mr;
-    uint32_t now = sdk_timer_get_current_ms();
+    uint32_t now = app_now_ms();
     if (s_baud_phase == BAUD_SYNC_DONE) return CAT1_SETUP_OK;
     if (s_baud_phase == BAUD_SYNC_FAIL) return CAT1_SETUP_FAIL;
     if (s_baud_phase == BAUD_SYNC_INIT) {
@@ -1770,7 +1766,7 @@ static void cat1_setup_on_diag_done(setup_phase_t phase, uint8_t ok)
 			cat1_setup_log_rsp("AT+ECSOCL");
 		}
 #if (CAT1_CREATE_QUIET_MS > 0u)
-		s_create_quiet_ms = sdk_timer_get_current_ms();
+		s_create_quiet_ms = app_now_ms();
 		co_printf("[CAT1 UDP] quiet %u ms before ECSOCR\r\n",
 		          (unsigned)CAT1_CREATE_QUIET_MS);
 		s_setup_phase = SETUP_PHASE_CREATE_QUIET;
@@ -1839,7 +1835,7 @@ int cat1_skt_udp_setup_step(void)
 			if (s_setup_phase == SETUP_PHASE_CGATT) {
 				co_printf("[CAT1 UDP] CGATT? fail, retry wait\r\n");
 				if (s_cgatt_wait_start_ms == 0u) {
-					s_cgatt_wait_start_ms = sdk_timer_get_current_ms();
+					s_cgatt_wait_start_ms = app_now_ms();
 				}
 				if (cat1_ms_elapsed(s_cgatt_wait_start_ms) >= CAT1_CGATT_WAIT_TOTAL_MS) {
 					co_printf("[CAT1 UDP] CGATT? fail timeout %u ms\r\n",
@@ -1848,7 +1844,7 @@ int cat1_skt_udp_setup_step(void)
 					s_setup_phase = SETUP_PHASE_FAIL;
 					return CAT1_SETUP_FAIL;
 				}
-				s_cgatt_next_ms = sdk_timer_get_current_ms();
+				s_cgatt_next_ms = app_now_ms();
 				s_setup_phase = SETUP_PHASE_CGATT_RETRY_WAIT;
 				return CAT1_SETUP_BUSY;
 			}
@@ -1878,7 +1874,7 @@ int cat1_skt_udp_setup_step(void)
 					s_setup_phase = SETUP_PHASE_CGPADDR_PENDING;
 				} else {
 					if (s_cgatt_wait_start_ms == 0u) {
-						s_cgatt_wait_start_ms = sdk_timer_get_current_ms();
+						s_cgatt_wait_start_ms = app_now_ms();
 					}
 					if (cat1_ms_elapsed(s_cgatt_wait_start_ms) >= CAT1_CGATT_WAIT_TOTAL_MS) {
 						co_printf("[CAT1 UDP] CGATT not attached (timeout %u ms)\r\n",
@@ -1891,7 +1887,7 @@ int cat1_skt_udp_setup_step(void)
 					          (unsigned)CAT1_CGATT_POLL_INTERVAL_MS,
 					          (unsigned)cat1_ms_elapsed(s_cgatt_wait_start_ms),
 					          (unsigned)CAT1_CGATT_WAIT_TOTAL_MS);
-					s_cgatt_next_ms = sdk_timer_get_current_ms();
+					s_cgatt_next_ms = app_now_ms();
 					s_setup_phase = SETUP_PHASE_CGATT_RETRY_WAIT;
 				}
 			} else if (s_setup_phase == SETUP_PHASE_CREATE) {

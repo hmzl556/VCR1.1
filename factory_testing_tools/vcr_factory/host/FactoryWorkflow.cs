@@ -10,6 +10,22 @@ using System.Windows.Forms;
 
 namespace VcrFactory {
     internal sealed partial class MainForm {
+        const string VersionReadState="已读取";
+        const int MicMinReceivedFrames=188;
+
+        enum AudioField { Frequency, Amplitude, Snr, Thd, SampleRate, Loss, Received, Lost, Invalid }
+
+        sealed class MicFailure {
+            public readonly AudioField Field;
+            public readonly string Reason, Detail;
+
+            public MicFailure(AudioField field,string reason,string detail) {
+                Field=field;
+                Reason=reason;
+                Detail=detail;
+            }
+        }
+
         readonly Button factory=new Button(), settings=new Button(), history=new Button();
         readonly Button runTest=new Button();
         readonly HashSet<int> completedTests=new HashSet<int>();
@@ -33,8 +49,10 @@ namespace VcrFactory {
         uint keyMask, requiredMask;
         int requiredKeys;
         byte due;
-        string sim="",version="",runId="";
+        string sim="",version="",chipid="",runId="";
         DateTime stepEnd, toneEnd;
+        DateTimeOffset voiceRequestedAt;
+        DateTimeOffset? voiceStartedAt;
         DateTime cancelledKeyStartEnd;
         DateTime nextArm;
         DateTime autoArmNext,autoArmDeadline;
@@ -89,7 +107,7 @@ namespace VcrFactory {
             testOrder=null;
             completedTests.Clear();
             queuedTests.Clear();
-            sim=version=runId="";
+            sim=version=chipid=runId="";
             keyMask=0;keyCount=0;requiredKeys=0;
             UpdateKeyDisplay();
             ResetAudio();
@@ -101,9 +119,6 @@ namespace VcrFactory {
             int[] enabled=limits.Order();
             if(enabled.Length==0)return;
             if(!limits.Valid) {EditStation();return;}
-            if(Array.IndexOf(enabled,2)>=0 && !Regex.IsMatch(limits.Version,@"^\d{8}$")) {
-                MessageBox.Show("请在工位配置 Version 中写入预期的8位软件版本号。");EditStation();return;
-            }
             if(!limits.Confirmed) {
                 using(var dialog=CreateDebugConfirmation())
                     if(ShowFactoryDialog(dialog)!=DialogResult.OK)return;
@@ -144,7 +159,7 @@ namespace VcrFactory {
                 !gattReady || !linkVerified || needsReconnect || handle<0 || pending!="" || now<autoArmNext)return;
             if(!limits.Valid)return;
             int[] enabled=limits.Order();
-            if(!RequiresArm(enabled) || (Array.IndexOf(enabled,2)>=0 && !Regex.IsMatch(limits.Version,@"^\d{8}$")))return;
+            if(!RequiresArm(enabled))return;
 
             autoArmWaiting=true;
             autoArmDeadline=now.AddSeconds(limits.TimeoutSeconds);
@@ -197,6 +212,7 @@ namespace VcrFactory {
                 case 4:Set(op,"测试中","等待 CAT1 电源域稳定");break;
                 case 6:Set(op,"测试中","探测 230400/115200/9600");break;
                 case 7:Set(op,"测试中","读取本次 AT+ECICCID");sim="";break;
+                case ChipIdTest:Set(op,"测试中","读取芯片 Flash UUID");chipid="";break;
                 case 11:
                 case 5:Set(op,"测试中","等待红外工装 B 就绪");due=0;irSent=irSeen=irTxAck=irBridgeAck=irBridgeReady=false;irHz=0;irResult=irTxError="";break;
                 case 8:
@@ -204,6 +220,8 @@ namespace VcrFactory {
                     toneTest=useTone;
                     if(!toneTest)status.Text="录音：等待遥控器 MIC 启动";
                     capture=new VoiceCapture();
+                    voiceRequestedAt=DateTimeOffset.Now;
+                    voiceStartedAt=null;
                     break;
                 case RssiTest:due=0;BeginRssi();break;
             }
@@ -298,6 +316,7 @@ namespace VcrFactory {
             if(step==RssiTest) {PollRssi(now);return;}
             if(step==8) {
                 if(liveWave!=null)waveView.SetLiveSamples(liveWave.Snapshot());
+                if(capture!=null && capture.Started)waveView.SetLiveElapsed(capture.RecordedSamples);
                 ShowAudioMetrics(capture,null);
                 if(!voiceStopRequested && !voiceStopSent && now>=toneEnd) {
                     toneCompleted=toneTest;
@@ -314,7 +333,7 @@ namespace VcrFactory {
                 if(step==1){AbortFactory("厂测进入超时；"+(armReason==""?"无遥控器应答":armReason));return;}
                 if(step==8){
                     if(!voiceStopSent && pending=="") SendFactory(9);
-                    CompleteVoice("语音启动或结束超时");
+                    CompleteVoice(capture!=null && capture.Started?"等待录音结束超时":"语音启动超时");
                     AbortFactory("语音事务未确认结束，请重新连接");
                     return;
                 }
@@ -418,13 +437,31 @@ namespace VcrFactory {
                 WriteLog("< FT "+op+(n>0?" "+BitConverter.ToString(p,4,n):""));
                 switch(op) {
                     case 1: if(n==0){armed=true;CompleteStep();} break;
-                    case 2: if(n==8){version=Encoding.ASCII.GetString(p,4,n);
-                        Set(2,version==limits.Version?"PASS":"FAIL",version+" / expected "+limits.Version);CompleteStep();} break;
+                    case 2:
+                        string reportedVersion=Encoding.ASCII.GetString(p,4,n);
+                        if(!Regex.IsMatch(reportedVersion,@"\A[0-9]{8}\z")) {
+                            FailStep("固件版本回包应为 8 位数字");
+                            break;
+                        }
+                        version=reportedVersion;
+                        Set(2,VersionReadState,version);
+                        CompleteStep();
+                        break;
                     case 3: if(n==0){keyTestReady=true;status.Text="请逐个按下 "+requiredKeys+" 个实体按键";}break;
                     case 4: if(n==2){int mv=p[4]|p[5]<<8;Set(4,!limits.Confirmed?"已测":mv>=limits.BatMin && mv<=limits.BatMax?"PASS":"FAIL",mv+" mV");CompleteStep();}break;
                     case 6: if(n==1 && p[4]<3){Set(6,"PASS","AT OK @ "+new[]{230400,115200,9600}[p[4]]+" baud");CompleteStep();}break;
                     case 7: if(n>=8 && n<=10){sim+=Encoding.ASCII.GetString(p,4,n);if(sim.Length>=18){
                         bool ok=Regex.IsMatch(sim,@"^[0-9a-fA-F]{18,20}$");Set(7,ok?"PASS":"FAIL",sim);CompleteStep();}}break;
+                    case ChipIdTest: {
+                        if(n!=16) {FailStep("芯片 ChipID 回包应为 16 字节");break;}
+                        chipid=BitConverter.ToString(p,4,16).Replace("-","");
+                        bool programmed=false;
+                        for(int i=4;i<20;i++) if(p[i]!=0x00 && p[i]!=0xFF) {programmed=true;break;}
+                        if(!programmed) WriteLog("芯片 ChipID 为全 00 或全 FF，UUID 未写入");
+                        Set(ChipIdTest,programmed?"PASS":"FAIL",chipid);
+                        CompleteStep();
+                        break;
+                    }
                     case 11:
                     case 5: if(n==1)RecordIrTransmission(p[4]==1,"遥控器拒绝发码");break;
                 }
@@ -433,6 +470,7 @@ namespace VcrFactory {
                 bool was=capture.Started;
                 capture.Feed(p);
                 if(!was && capture.Started) {
+                    voiceStartedAt=DateTimeOffset.Now;
                     try {liveWave=new LiveWave(limits.SbcDecoder);}
                     catch(Exception ex){WriteLog("实时 PCM 解码不可用："+ex.Message);}
                     if(!voiceStopRequested && toneTest) {
@@ -479,6 +517,9 @@ namespace VcrFactory {
             if(!connecting || !scanning || target!="112233AABBCC")return false;
             pending="AT+SCAN=0";
             OnLine("OK");
+            if(scanning || !connecting || !status.Text.StartsWith("正在设置蓝牙连接间隔",StringComparison.Ordinal))return false;
+            pending=ConfigureConnectionInterval;
+            OnLine("OK");
             if(scanning || !connecting || !status.Text.StartsWith("正在连接 ",StringComparison.Ordinal))return false;
             OnLine("+VCRLINK:0,112233AABBCC,0");
             DateTime now=DateTime.UtcNow;
@@ -511,7 +552,7 @@ namespace VcrFactory {
             if(gattReady)return false;
             OnLine("+VCRGATT:0");
             if(!gattReady || results.Items.Count!=limits.Order().Length)return false;
-            testOrder=new[]{2,3,4,6,7,5,11,8};completedTests.Clear();factoryRunning=true;EnterStep(1);
+            testOrder=new[]{2,3,4,6,7,ChipIdTest,5,11,8};completedTests.Clear();factoryRunning=true;EnterStep(1);
             OnPacket(0,new byte[]{0xF7,0x56,0x46,1});
             // Old Dongle diagnostic events are not test results or workflow dependencies.
             OnLine("+VCRPAIRERR:0,SMP,08");OnLine("+VCRPAIR:0,FAIL");
@@ -519,16 +560,23 @@ namespace VcrFactory {
             // Idle polling must not schedule version; a manual choice may start
             // any enabled project, including one that is not first in the list.
             PollFactory();if(step!=0 || due!=0)return false;
+            limits.Confirmed=true;
             StartManualTest(4);if(step!=4 || due!=4)return false;
             OnPacket(0,new byte[]{0xF7,0x56,0x46,4,0x8A,0x0F});
             if(step!=0 || due!=0 || !completedTests.Contains(4))return false;
-            limits.Version="03070000";StartManualTest(2);if(step!=2 || due!=2)return false;
+            StartManualTest(2);if(step!=2 || due!=2)return false;
             // A real failure must wait for a manual retry instead of advancing.
             OnPacket(0,new byte[]{0xF7,0x56,0x46,255,2});
             if(step!=0 || due!=0 || rows[2].SubItems[1].Text!="FAIL")return false;
             StartManualTest(2);
-            OnPacket(0,new byte[]{0xF7,0x56,0x46,2,48,51,48,55,48,48,48,48});
-            if(step!=0 || due!=0 || !completedTests.Contains(2))return false;
+            OnPacket(0,new byte[]{0xF7,0x56,0x46,2,48,51,48,56,48,48,48,48});
+            if(step!=0 || due!=0 || !completedTests.Contains(2) ||
+                rows[2].SubItems[1].Text!=VersionReadState || rows[2].SubItems[2].Text!="03080000")return false;
+            int[] enabled=testOrder;
+            testOrder=new[]{2,4};
+            if(OverallResult()!="PASS")return false;
+            foreach(var record in RunRows()) if(record[6]!="03080000")return false;
+            testOrder=enabled;
             requiredMask=0x1fffffffu;requiredKeys=29;StartManualTest(3);
             OnPacket(0,new byte[]{0xF7,0x56,0x46,3});
             var keyEvent=new byte[]{0xF7,0x56,0x46,0x83,1};
@@ -542,6 +590,20 @@ namespace VcrFactory {
             if(step!=0 || due!=0 || !completedTests.Contains(6))return false;
             StartManualTest(7);foreach(string fragment in new[]{"1234567890","1234567890"}){var data=new List<byte>(new byte[]{0xF7,0x56,0x46,7});data.AddRange(Encoding.ASCII.GetBytes(fragment));OnPacket(0,data.ToArray());}
             if(step!=0 || due!=0 || sim.Length!=20 || !completedTests.Contains(7))return false;
+            StartManualTest(ChipIdTest);
+            if(step!=ChipIdTest || due!=ChipIdTest)return false;
+            var blankId=new List<byte>(new byte[]{0xF7,0x56,0x46,ChipIdTest});blankId.AddRange(new byte[16]);
+            OnPacket(0,blankId.ToArray());
+            if(step!=0 || due!=0 || rows[ChipIdTest].SubItems[1].Text!="FAIL")return false;
+            StartManualTest(ChipIdTest);
+            var chipReply=new List<byte>(new byte[]{0xF7,0x56,0x46,ChipIdTest});
+            chipReply.AddRange(new byte[]{0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99,0xAA,0xBB,0xCC,0xDD,0xEE,0xFF});
+            OnPacket(0,chipReply.ToArray());
+            if(step!=0 || due!=0 || chipid!="00112233445566778899AABBCCDDEEFF" ||
+                rows[ChipIdTest].SubItems[1].Text!="PASS" || !completedTests.Contains(ChipIdTest))return false;
+            StartManualTest(ChipIdTest);
+            OnPacket(0,new byte[]{0xF7,0x56,0x46,ChipIdTest,1,2,3});
+            if(step!=0 || due!=0 || rows[ChipIdTest].SubItems[1].Text!="FAIL")return false;
             StartManualTest(8);OnPacket(0,new byte[]{0xF7,0x56,0x46,255,8});
             bool ok=step==0 && due==0 && !completedTests.Contains(8) && IsPartialRun();
             factoryRunning=false;handle=-1;return ok;
@@ -605,50 +667,149 @@ namespace VcrFactory {
             OnPacket(0,Encoding.ASCII.GetBytes("START"));
             if(toneEnd<before.AddSeconds(120) || toneEnd>DateTime.UtcNow.AddSeconds(120))return false;
             PollFactory();
-            if(voiceStopRequested)return false;
+            if(voiceStopRequested || waveView.TimeText!="已录 0:00.00")return false;
+            var packet=new byte[212];
+            for(int offset=8;offset<packet.Length;offset+=68) {
+                packet[offset]=0x9c;packet[offset+1]=0x31;packet[offset+2]=0x1e;packet[offset+3]=0x47;
+            }
+            OnPacket(0,packet);
+            PollFactory();
+            if(capture.Received!=3 || waveView.TimeText!="已录 0:00.02")return false;
             toneEnd=DateTime.UtcNow.AddSeconds(-1);
             PollFactory();
             return voiceStopRequested && voiceStopSent;
         }
 
+        internal bool TestVoiceDetails() {
+            target="112233AABBCC";
+            handle=0;gattReady=armed=true;
+            limits.SbcDecoder=Path.Combine(recordDir,"missing-decoder.exe");
+            BeginRun(limits.Order());
+
+            EnterStep(8);
+            capture.Lost=7;
+            CompleteVoice("语音启动超时");
+            CompleteVoice();
+
+            EnterStep(8,false);
+            capture.Feed(Encoding.ASCII.GetBytes("START"));
+            var packet=new byte[76];
+            packet[8]=0x9c;packet[9]=0x31;packet[10]=0x1e;packet[11]=0x47;
+            capture.Feed(packet);
+            capture.Feed(Encoding.ASCII.GetBytes("AUDIOEND"));
+            CompleteVoice();
+
+            string[] files=Directory.GetFiles(recordDir,runId+"_voice_*.txt");
+            if(files.Length!=2)return false;
+            var mic=Array.Find(files,f=>File.ReadAllText(f).Contains("kind=mic_1khz"));
+            var recording=Array.Find(files,f=>File.ReadAllText(f).Contains("kind=recording"));
+            if(mic==null || recording==null)return false;
+            string first=File.ReadAllText(mic),second=File.ReadAllText(recording);
+            return first.Contains("frames_missing=7") && first.Contains("error=语音启动超时") &&
+                second.Contains("frames_received=1") && second.Contains("received_audioend=True") &&
+                second.Contains("sbc_file="+Path.GetFileNameWithoutExtension(recording)+".sbc") &&
+                File.Exists(Path.ChangeExtension(recording,".sbc")) &&
+                !File.Exists(Path.Combine(recordDir,"history.csv"));
+        }
+
+        static void CheckMicLimit(List<MicFailure> failures,AudioField field,string reason,double measured,
+            double limit,bool minimum,string unit,string format="F1") {
+            if(minimum?measured>=limit:measured<=limit)return;
+            var culture=CultureInfo.CurrentCulture;
+            string value=measured.ToString(format,culture), threshold=limit.ToString(format,culture);
+            if(Double.Parse(threshold,culture)!=limit)threshold=limit.ToString("R",culture);
+            double displayedValue=Double.Parse(value,culture);
+            if(minimum?displayedValue>=limit:displayedValue<=limit)value=measured.ToString("R",culture);
+            string detail=reason+"（"+value+" "+unit+"，要求 "+(minimum?"≥ ":"≤ ")+threshold+" "+unit+"）";
+            failures.Add(new MicFailure(field,reason,detail));
+        }
+
+        string ShowMicResult(AudioMetrics metrics,string error,string analysisError,string measurements,out string result) {
+            if(metrics!=null) measurements+=String.Format("；{0:F1} Hz，{1:F1} dBFS，SNR {2:F1} dB，THD {3:F2}%",
+                metrics.Frequency,metrics.Amplitude,metrics.Snr,metrics.Thd);
+            if(error!=null || voiceStoppedEarly || !toneCompleted || !capture.Ended) {
+                string reason=error??(!toneCompleted || voiceStoppedEarly?"1 kHz 测试音未完整播放":"未收到录音结束回报");
+                result=reason+"；"+measurements;
+                Set(8,"未完成",result);
+                return "未完成";
+            }
+
+            // These checks supply both the verdict and the measured limits shown to the operator.
+            var failures=new List<MicFailure>();
+            CheckMicLimit(failures,AudioField.Received,capture.Received==0?"未收到有效音频帧":"有效帧不足",
+                capture.Received,MicMinReceivedFrames,true,"帧","F0");
+            CheckMicLimit(failures,AudioField.Invalid,"存在无效帧",capture.Invalid,0,false,"帧","F0");
+            if(capture.Received!=0 || capture.Lost!=0)
+                CheckMicLimit(failures,AudioField.Loss,"丢帧率超限",capture.Loss,limits.LossMax,false,"%");
+            if(metrics!=null && limits.Confirmed) {
+                CheckMicLimit(failures,AudioField.Frequency,"频率偏低",metrics.Frequency,limits.FreqMin,true,"Hz");
+                CheckMicLimit(failures,AudioField.Frequency,"频率偏高",metrics.Frequency,limits.FreqMax,false,"Hz");
+                CheckMicLimit(failures,AudioField.Amplitude,"幅值偏低",metrics.Amplitude,limits.AmpMin,true,"dBFS");
+                CheckMicLimit(failures,AudioField.Amplitude,"幅值偏高",metrics.Amplitude,limits.AmpMax,false,"dBFS");
+                CheckMicLimit(failures,AudioField.Snr,"信噪比不足",metrics.Snr,limits.SnrMin,true,"dB");
+                CheckMicLimit(failures,AudioField.Thd,"总谐波失真超限",metrics.Thd,limits.ThdMax,false,"%","F2");
+            }
+            if(!limits.Confirmed)measurements+="；未标定，丢帧参考上限 "+limits.LossMax+"%";
+            if(analysisError!=null)measurements="语音分析失败（"+analysisError+"）；"+measurements;
+            if(failures.Count==0) {
+                string state=metrics==null?"未完成":!limits.Confirmed?"已测":"PASS";
+                result=measurements;
+                Set(8,state,result);
+                return state;
+            }
+
+            foreach(var failure in failures)audioValues[(int)failure.Field].BackColor=ProjectStatusColor("FAIL");
+            var details=failures.ConvertAll(failure=>failure.Detail);
+            details.Add(measurements);
+            result=String.Join("；",details);
+            string summary=failures.Count==1?failures[0].Detail:String.Join("、",failures.ConvertAll(failure=>failure.Reason));
+            Set(8,"FAIL",summary+"；"+measurements);
+            rows[8].ToolTipText=String.Join(Environment.NewLine,details);
+            return "FAIL";
+        }
+
         void CompleteVoice(string error=null) {
             StopTone();CloseLiveWave();
-            if(capture==null || !factoryRunning)return;
+            if(step!=8 || capture==null || !factoryRunning)return;
+            DateTimeOffset endedAt=DateTimeOffset.Now;
             string transport=String.Format("有效 {0} / 缺失 {1} / 无效 {2} / 丢帧 {3:F1}%",
                 capture.Received,capture.Lost,capture.Invalid,capture.Loss);
             AudioMetrics metrics=null;
             double[] decoded=null;
             string analysisError=null;
-            string basis=Path.Combine(recordDir,runId+"_voice_"+DateTime.Now.ToString("HHmmss_fff",CultureInfo.InvariantCulture));
+            string basename=runId+"_voice_"+endedAt.ToString("HHmmss_fff",CultureInfo.InvariantCulture);
+            string basis=Path.Combine(recordDir,basename);
+            for(int suffix=2;File.Exists(basis+".txt") || File.Exists(basis+".sbc") || File.Exists(basis+".wav");suffix++)
+                basis=Path.Combine(recordDir,basename+"_"+suffix.ToString(CultureInfo.InvariantCulture));
+            string sbcFile="",wavFile="";
             if(capture.Received>0) {
                 try {
                     Directory.CreateDirectory(recordDir);
                     capture.Save(basis+".sbc");
+                    sbcFile=Path.GetFileName(basis+".sbc");
                     decoded=AudioMetrics.DecodeWaveform(limits.SbcDecoder,basis+".sbc",basis+".wav");
+                    wavFile=Path.GetFileName(basis+".wav");
                     if(toneTest)metrics=AudioMetrics.Analyze(decoded);
                 } catch(Exception ex){analysisError=ex.Message;WriteLog("录音分析："+ex.Message);}
             }
             if(decoded!=null)waveView.SetRecording(decoded);
+            else waveView.SetLiveElapsed(-1);
             ShowAudioMetrics(capture,metrics);
+            string result=transport;
+            string state;
             if(toneTest) {
-                string result=transport;
-                if(metrics!=null) result+=String.Format("；{0:F1} Hz，{1:F1} dBFS，SNR {2:F1} dB，THD {3:F2}%",
-                    metrics.Frequency,metrics.Amplitude,metrics.Snr,metrics.Thd);
-                if(error!=null || voiceStoppedEarly || !toneCompleted || !capture.Ended) {
-                    Set(8,"未完成",(error??"1 kHz 测试音未完整播放")+"；"+result);
-                } else {
-                    bool transportPass=capture.Received>=188 && capture.Invalid==0 && capture.Loss<=limits.LossMax;
-                    bool audioPass=metrics!=null && metrics.Frequency>=limits.FreqMin && metrics.Frequency<=limits.FreqMax
-                        && metrics.Amplitude>=limits.AmpMin && metrics.Amplitude<=limits.AmpMax && metrics.Snr>=limits.SnrMin && metrics.Thd<=limits.ThdMax;
-                    if(analysisError!=null)result+="；"+analysisError;
-                    if(!limits.Confirmed)result+="；未标定，丢帧参考上限 "+limits.LossMax+"%";
-                    Set(8,!transportPass?"FAIL":metrics==null?"未完成":!limits.Confirmed?"已测":audioPass?"PASS":"FAIL",result);
-                }
+                state=ShowMicResult(metrics,error,analysisError,transport,out result);
+            } else {
+                state=error!=null || !capture.Ended || decoded==null?"未完成":"已录音";
             }
+            string saveError=null;
+            try {SaveVoiceDetails(basis,endedAt,state,result,error,analysisError,metrics,sbcFile,wavFile);}
+            catch(Exception ex) {saveError="语音明细保存失败："+ex.Message;WriteLog(saveError);}
             CompleteStep();
             if(!toneTest) {
                 status.Text=error!=null?error:!waveView.HasRecording?"录音结束，未生成 WAV":"录音结束，可回放";
             }
+            if(saveError!=null)status.Text+="；"+saveError;
         }
         void AbortFactory(string reason) {
             if(!factoryRunning)return;
@@ -664,7 +825,10 @@ namespace VcrFactory {
         }
         bool IsPartialRun() {
             if(testOrder==null || testOrder.Length==0 || completedTests.Count!=testOrder.Length) return true;
-            return Array.Exists(testOrder,op=>rows[op].SubItems[1].Text!="PASS" && rows[op].SubItems[1].Text!="FAIL");
+            return Array.Exists(testOrder,op=>{
+                string state=rows[op].SubItems[1].Text;
+                return state!="PASS" && state!="FAIL" && (op!=2 || state!=VersionReadState);
+            });
         }
         string OverallResult() {
             if(!limits.Confirmed)return "DEBUG";
@@ -676,7 +840,8 @@ namespace VcrFactory {
             string overall=OverallResult();
             foreach(int op in testOrder??new int[0]) {
                 var row=rows[op];
-                yield return new[]{runId,limits.Station,limits.Operator,target,sim,version,overall,row.Text,row.SubItems[1].Text,row.SubItems[2].Text};
+                string result=op==8?row.ToolTipText.Replace(Environment.NewLine,"；"):row.SubItems[2].Text;
+                yield return new[]{runId,limits.Station,limits.Operator,target,chipid,sim,version,overall,row.Text,row.SubItems[1].Text,result};
             }
         }
         void FinishFactory() {
@@ -687,11 +852,18 @@ namespace VcrFactory {
             try {
                 Directory.CreateDirectory(recordDir);
                 string path=Path.Combine(recordDir,"history.csv");
-                bool header=!File.Exists(path) || new FileInfo(path).Length==0;
-                using(var w=new StreamWriter(path,true,new UTF8Encoding(true))) {
-                    if(header) w.WriteLine(String.Join(",",HistoryColumns));
-                    foreach(var values in RunRows()) w.WriteLine(String.Join(",",Array.ConvertAll(values,Quote)));
-                }
+                var existing=ReadHistory();
+                var all=new List<string[]>(existing);
+                all.AddRange(RunRows());
+                string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try {
+                    using(var w=new StreamWriter(temp,false,new UTF8Encoding(true))) {
+                        w.WriteLine(String.Join(",",HistoryColumns));
+                        foreach(var values in all) w.WriteLine(String.Join(",",Array.ConvertAll(values,Quote)));
+                    }
+                    if(File.Exists(path)) File.Replace(temp,path,null);
+                    else File.Move(temp,path);
+                } finally { if(File.Exists(temp)) File.Delete(temp); }
             } catch(Exception ex){MessageBox.Show("保存记录失败："+ex.Message);}
             UpdateControls();
         }

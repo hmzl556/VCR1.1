@@ -7,7 +7,9 @@
 - Keil：bleuart/prj/ble_dtss.uvprojx，目标ble，ARMCC 5.06 update 7。
 - 正式固件：根目录ble.bin；HEX/AXF在bleuart/prj/Objects。
 - APP1启动地址0x01004000，最大220KB（0x37000），须配合 `引导程序-bootloader-新` 使用。参考工程IR_TX_LEARN镜像从0x01000000启动，不能当作本APP1镜像下载。
-- APP1 支持 VCR 受控厂测。连接配套上位机后，同时按住菜单 K18 和左方向 K8 进入厂测。Keil 工程为 `bleuart/prj/ble_dtss.uvprojx`，联调记录见 `docs/VCR厂测模式实现与联调.md`。
+- APP1 支持 VCR 受控厂测。连接配套上位机后，同时按住菜单 K18 和左方向 K8 进入厂测。遥控器蓝灯 LED2 在厂测期间常亮，结束厂测、断连或会话超时时在复位前熄灭。固件版本项读取并记录 APP1 返回的 8 位版本号，读取成功即完成该项。Keil 工程为 `bleuart/prj/ble_dtss.uvprojx`，联调记录见 `docs/VCR厂测模式实现与联调.md`。
+- VCR 厂测上位机默认打开「固件烧录」，导入合并 HEX 后显示 APP1 原始八位软件版本。配套 VCRPG 5 Dongle 在擦除前试用 921600 baud，高速预检失败时回退 460800 baud。确认目标 Flash 为 512 KiB 后整片擦除，写入 Bootloader / APP1 并执行目标端 CRC32 校验，再复位。全擦会清除设备数据区。进度条内显示阶段和百分比，结果详情显示在「下载」区下方，可用「重置」清空本轮显示。「测试」标签页使用 115200 baud。接线和掩码见 `factory_testing_tools/vcr_factory/README.md`。VCRPG 4 基准实测 38.1 秒，VCRPG 5 待实机测速。
+- Dongle 每次构建自动写入本地时间版本 `yyyyMMddHHmm`，上位机在「测试」页底部的 Dongle 识别状态显示该版本。
 - 完整重编译日志build_final.log、ble.bin.sha256及tools/verification.json记录最终产物。
 - 编译脚本检查Flash、两段RAM及0x2000BBE0故障记录边界；BLE任务栈保留3KB。
 
@@ -118,9 +120,11 @@ OTA期间不学习或更新存储；进入OTA取消学习。CAT1忙时保留捕�
 
 采用最新基础的超时值：工作无活动30秒进入待机，总空闲90秒休眠；回连超时60秒、静默无按键60秒、配对窗口30秒。BLE待机参数50ms、latency100、监管超时12秒。静默态按键会刷新静默计时，红外活动、OTA、CAT1事务及心跳建链期间禁止进入待机或休眠。
 
-2026-12-15：SLEEP 不再主动断开 BLE 连接。已连接进入休眠时沿用待机连接参数（50ms/latency100）保持链路，`br_sleep` 按连接事件/modem 周期事件深睡，按键或心跳唤醒后仍连接则直接回 WORKING 并恢复 10ms/lat40，不重启广播；睡眠期间若链路异常断开，唤醒后按绑定关系走 RECONNECTING/SILENT 并重启广播。无连接超时（回连/配对/静默）进入 SLEEP 仍为无连接深睡。休眠电流需重新上板实测（此前断连深睡约 3µA，保持连接功耗会升高）。
+2026-12-15：SLEEP 不再主动断开 BLE 连接。已连接进入休眠时沿用待机连接参数（50ms/latency100）保持链路，`br_sleep` 按连接事件/modem 周期事件深睡，按键或心跳唤醒后仍连接则直接回 WORKING；待机退出及休眠唤醒都清除休眠前的间隔缓存，主循环经 50 ms sdk 定时器重新请求工作态参数（A/B：固定请求 10ms/lat0，取消从机跳过连接事件；对端若回退 11.25ms/lat40 仍允许本次语音，后续恢复继续优先请求 10ms/lat0，不在唤醒调用栈里直接发更新），请求挂起期间不重复发送，超过 900 ms 无回报才允许重发，不重启广播。定时器发出前到达的旧 GAP 回报不更新缓存，只有唤醒后新的成功回报才允许开录。2026-12-24 修正：从 STANDBY 进入 SLEEP 时不再重复请求已生效的待机参数（临睡前重复发同参数 L2CAP 更新无回报，并导致唤醒后的工作参数请求也不生效）。睡眠期间若链路异常断开，唤醒后按绑定关系走 RECONNECTING/SILENT 并重启广播。无连接超时（回连/配对/静默）进入 SLEEP 仍为无连接深睡。休眠电流需重新上板实测（此前断连深睡约 3µA，保持连接功耗会升高）。
 
-2026-12-16：回连后连接参数不再回到待机值——`ble_gap_conn_update_cmpl` 只把工作态参数（latency 40）记进 `g_last_good_params`，待机参数（50ms/lat100）不再被回连 3 s 后的参数应用带回来。
+2026-12-16：回连后连接参数不再回到待机值——`ble_gap_conn_update_cmpl` 只把工作态参数（当时 latency 40；2026-12-24 A/B 改为首选 0）记进 `g_last_good_params`，待机参数（50ms/lat100）不再被回连 3 s 后的参数应用带回来。
+
+组合键发起的新配对在绑定完成前保持蓝灯快闪，绑定完成才慢闪三下。配套厂测上位机连接后只做 GATT 不绑定，其首个合法 `F7 56 46` 厂测帧会触发 `ble_gap_pairing_led_hold()`：停止配对快闪并熄灭蓝灯，进入厂测 ARM 成功后转常亮。该抑制不改变正常配对判定，工装断开或重新配对后自动恢复。主动清除绑定同时作废 RC 的 CONF 恢复缓存，新配对走本次 CONF，普通断连回连仍可恢复原绑定的配置。
 
 2026-12-16：恢复出厂后组合键重配时「灯亮、机顶盒收不到键值」修复——CCCD 强制使能自旋不再要求已绑定（旧逻辑在未绑定时直接退出且不再重排，全新配对绑定晚于 3 s 就永远打不开 HID CCCD），并与 3 s 参数更新定时器解耦（`ble_gap_connected()` 连上即起，约 2.5 s 第 6 次强制；之前是 3 s + 5×500 ms = 5.5 s），另在发 HID 键前加兜底 `hid_kbd_ensure_cccd()`（一个 CCCD 都没开且已连接时就地强制打开）。
 
@@ -252,7 +256,7 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 - 语音SBC每8ms最多提交1帧，过期积压不突发入队；跳过帧仍推进序号和时间戳，避免压缩来源时间。内存不足时丢弃并统计，不反复排队。该策略在重载时可能产生音频缺帧，需实机检验识别质量。
 - 编码器初始化失败时不继续启动ADC采集。
 - chr0只在Notification订阅时启用，chr2只在Indication订阅时启用；关闭订阅清空对应状态，不再把取消订阅日志误记为send start。不强行使能对端订阅，也未新增自动重建BLE栈。
-- K16日志改成start/stop requested，明确只是请求；实际开始输出 `[VOICE] start subscribed=1`，结束输出 `[VOICE] end submit=N drop=N blocked=N ret=N`（2026-12-16 起该行在 `drop` 后追加了 `gap=heap=err=maxblk=`，见下文）。submit为本地提交次数，不代表空口确认；drop含限流或内存保护丢弃，blocked为编码帧因未连接/未订阅被阻止，ret为最后一次数据帧提交的返回值。
+- K16日志改成start/stop requested，明确只是请求；实际开始输出 `[VOICE] start subscribed=1 mtu=259 intv=9`（示例），结束输出 `[VOICE] end submit=N drop=N blocked=N ret=N`（2026-12-16 起该行在 `drop` 后追加了 `gap=heap=err=maxblk=`，见下文）。submit为本地提交次数，不代表空口确认；drop含限流或内存保护丢弃，blocked为编码帧因未连接/未订阅被阻止，ret为最后一次数据帧提交的返回值。
 
 验证：11组IR、12组APP、1组电量、1组新增语音/GATT保护测试，共25组通过。新增覆盖低内存不进入SDK、通知/指示路径、嵌套中断屏蔽恢复、100帧突发限流、序号时间戳推进、计时回绕、订阅开启/关闭真实回调。73个Keil C编译单元静态分析完成，保留原有11条SDK/FreeRTOS原始诊断。完整编译0错误、2个原有警告；软件02010000；固件184544字节，SHA256 `4beef43dca5b0bd1d8447aa04fa78e6b401fd98aedfd9d6baedfdf01c1daedd1`。ER_IROM1结束0x0102E75C，RW_IRAM0结束0x20003FC0，RW_IRAM1结束0x2000BAE0，未越过保留边界。本记录替代此前构建散列。
 
@@ -397,7 +401,7 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 
 待实机复测：接机顶盒（或 nRF Connect）按住语音键 5 s，看 `[VOICE] end` 的 `gap/heap/err/maxblk` 与 `[GAP] conn upd` 的连接间隔；同时确认语音期间不再出现 `malloc fail`。
 
-抓包解码工具：`python tools/voice_sbc_dump.py <nRF Connect 导出文本> -o artifacts\voice\voice_<MMDD>_<HHMM>`（`<MMDD>_<HHMM>` 取 nRF 日志文件名里的导出时间，如 `Log 2026-12-17 20_15_10.txt` → `voice_1217_2015`），按 seq 归零自动分段，输出每段 `<名字>_sN.sbc` / `<名字>_sN_timeline.sbc` / `<名字>_sN.wav`（只有一段也带 `_s1`）以及帧数、缺口直方图（“缺 1 帧”= 8 ms 限流抖动；“大缺口”= 堆或链路）、每帧 RMS 电平。产物统一放工程的 `artifacts\voice\`（已加 .gitignore），不要写到工程外面。
+抓包解码工具：`python tools/voice_sbc_dump.py <nRF Connect 导出文本> -o artifacts\voice\voice_<MMDD>_<HHMM>`（`<MMDD>_<HHMM>` 取 nRF 日志文件名里的导出时间，如 `Log 2026-12-17 20_15_10.txt` → `voice_1217_2015`），按 TS 时间轴自动分段，输出每段 `<名字>_sN.sbc` / `<名字>_sN_timeline.sbc` / `<名字>_sN.wav`（只有一段也带 `_s1`），并统计帧数、缺口及每帧 RMS 电平。缺帧原因用固件与接收端的同场日志对账。产物统一放工程的 `artifacts\voice\`（已加 .gitignore），不要写到工程外面。
 
 ### 2026-12-16 起音“噗”声：PCM 去直流（app_audio_pcm.c）
 
@@ -429,12 +433,14 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 
 ### 2026-12-17 语音上行「一包多帧」（一次 notify 3 帧 SBC）
 
+本节是历史记录。现行连接参数、MTU 分包和 SN 见下文「产品语音连接和分包」。
+
 12-17 用 nRF Connect 手机端连测（新固件，含 CCCD 强制）：`[VOICE] end` 只剩 `heap` 丢帧（18:16 丢 13.2%；18:26 连按三次 4.1% / 20.4% / 2.3%），**手机收到帧数 = 固件 `submit`（709/277/601）**，空口零丢失。
 用 seq 反算：链路能力只有 **98~125 包/s**，单帧/包的生产率正好是 125 包/s，卡在临界线上；一次抖动（连续 2.8 s 只出 98 包/s）就顶满 8 KB 堆里的通知队列（首次触发堆保护时在途只有 14~20 帧 ≈ 0.12~0.16 s 音频），丢的是成片的 8~16 帧（64~128 ms）→ 听感就是"吞字"。
 
 改法（`blecomm.c`；规范依据附录 D.2「语音数据包应包含完整的一帧**或多帧**语音数据」，表 D.9 的 data 变长）：
 - `VOICE_SBC_FRAMES_PER_PACKET = 3`：一次 notify = `[SN 4B][TS 4B][SBC×3 (204B)]` = **212 B**，包率 125 → **41.7 包/s**（链路 98 包/s 也有 2.3 倍余量）；
-- 包头 SN/TS 取**包内第 1 帧**的，其后各帧 SN 顺序 +1、TS 每帧 +8 ms（丢帧照常留空号）；接收端按 `(总长-8)/68` 得帧数（SBC 帧长由编码配置固定 68 B）；尾部不足一包时 N=1~2；
+- （2026-12-17 当时实现，现行口径见下节）包头 SN/TS 取**包内第 1 帧**的，其后各帧 SN 顺序 +1、TS 每帧 +8 ms；接收端按 `(总长-8)/68` 得帧数（SBC 帧长由编码配置固定 68 B）；尾部不足一包时 N=1~2；
 - 攒满 3 帧才提交；`bleSendVoiceEndFrame()` **先补发尾部 1~2 帧再发 AUDIOEND**；被 gap 限流丢掉的帧会先把半包发掉（否则包内 SN 会跳号、接收端按 SN+1 推就错位）；堆保护改成**整包判**（不够就整包丢，`submit`/`drop` 仍按**帧**计，口径不变）；令牌桶照旧按帧扣 8 ms；通知缓冲从 247 B 缩到 212 B。
 
 配套：`tools/voice_sbc_dump.py` 改成按「8 字节头 + N×68」解析（N=1~3；老日志 76 B 单帧照样能解，12-17 老日志回归数据逐项一致）；`tools/test_voice_transport.py` 新增打包断言（前 2 帧不发、第 3 帧提交、包头 SN/TS = 首帧、body 顺序、下一包 SN=3/TS=24、gap 丢帧前先冲半包、尾部 flush 在 AUDIOEND 之前、堆保护整包丢）。
@@ -446,6 +452,22 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 上板实测（2026-12-17 20:30，**接机顶盒**，连按 28 次）：**机顶盒能识别出文字** → 机顶盒侧按多帧解析 OK。合计 `submit=22839 drop=147`（gap 57 + heap 90）→ **丢帧率 0.64%**；28 次里 25 次 `heap=0`，只有 3 次碰到堆保护（20:30 那次 heap=18、20:31:20 那次 heap=63、20:31:32 那次 heap=9，最差一次 13.0%），对应 30 条 `malloc fail`（每条 = `heap_can_alloc(1024)` 探针失败，丢一整包 3 帧，90 帧 ÷ 3 = 30 ✓）；每次结束 `maxblk=2048`、`err=0`，没有崩溃。
 
 ⚠ 量产前仍需客户确认：接收端（机顶盒 / 「通用遥控」APP）必须按多帧解析，**否则会"整段没声音"**。已挂在 `docs/待客户确认事项.md` Q19；机顶盒实测已能识别（初步佐证支持多帧），等客户正式确认再量产。
+
+### 语音发送暂存两帧，吸收短时抖动
+
+令牌桶每 8 ms 补足一帧额度，上限仍为 16 ms。额度暂缺时，`bleSendVoiceSbcFrame()` 最多暂存两帧，语音任务通过 `bleVoiceTxPoll()` 在额度补足后按到达顺序入包。两格已满且额度仍不足时，先提交前面的连续帧，再丢最早的暂存帧并留出 TS 缺口。结束采集时，排队的两帧和尾包在 `AUDIOEND` 前提交，各包仍经过 1024 B 堆保护。
+
+`[VOICE] end` 的 `gap` 只计额度不足且两格暂存均满造成的丢帧。主机回归覆盖三帧同一时刻到达、持续突发、会话收尾、断连和低堆。下节定义现行语音包格式。
+
+### 产品语音连接和分包
+
+- 工作态固定请求 10 ms / latency 0（`intv_min = intv_max = 8`），以 `[GAP] conn upd` 确认实际间隔和从机延迟；2026-12-24 A/B 将工作态从机延迟由 40 降到 0，取消从机跳过连接事件。待机/休眠仍为 50 ms / latency 100。对端若回退 11.25 ms 或 latency 40，本次会话仍按就绪使用，但后续恢复继续优先请求 10 ms/lat0，不把回退值保存为 last_good 首选。产品语音启动时，最近确认的间隔大于 23.75 ms，或本次连接尚无成功回报（间隔未知，缓存为 0，可能是新连接或回连初期的慢链路）都要等待连接更新，600 ms 后仍未就绪则重试一次。1500 ms 内未更新到门槛以内则打印 `[VOICE] start blocked: slow BLE`，松键、退订或断连会取消等待。厂测模式继续使用工位 Dongle 设置的间隔，始终视为就绪。
+- DTSS 通知最多携带 3 帧完整 SBC。实际 ATT MTU 达到 **79 / 147 / 215** 时，每包分别可装 **1 / 2 / 3** 帧。MTU 低于 79 时请求交换 MTU，并提示本次语音暂未开始；会话内缓冲的帧在 MTU 降低时按新上限拆包。`[VOICE] start` 打印 MTU，`[VOICE] end` 的 `mtu_drop` 统计会话中 MTU 装不下一帧的丢弃。
+- 头部为 4 B 大端 SN（包序号）和 4 B 大端 TS（包内首帧时间）。每次会话 SN 从 0 开始、每提交一个语音数据包 +1（0,1,2…），一包多帧共用一个 SN；TS = 包内首帧帧序号×8 ms（3 帧/包时 0,24,48…），包内后续帧按 TS+8/+16 ms 展开。组包前丢帧、整包被堆保护丢弃或 SDK 拒绝时 SN 与首帧时间照常前进，缺口由 SN/TS 体现。2026-12-24 按客户要求及 GY/T 407-2024 表 D.9 改为包序号口径。16:51 上板实测当时 194132 B 构建（SHA256 `C31FDF66…`）：机顶盒未重启、遥控器复位重连后两轮语音均识别，`submit=309 drop=1 gap=1 heap=0 err=0 maxblk=1024` 与 `submit=317 drop=0 gap=0 heap=0 err=0 maxblk=1024`；首轮 1 帧为令牌桶 `gap` 限流，不是 SN 或堆保护丢帧。包序号 `0,1,2…` 已实际可用，此前“现有 STB 只认首帧帧序号”的推断不成立。本地厂测和抓包工具以首帧 TS 推算帧时间轴，兼容包序号与首帧帧序号两种历史格式。
+
+机顶盒语音排查时，结束日志追加 `[VOICE] diag first_heap_ms=-1 acl=0/0/0 tx=251/0/251`（示例）。`first_heap_ms` 是从开录到首次因堆保护丢帧的毫秒数，整次未触发时为 `-1`。`acl` 是 SDK 报告的连接待发量，`tx` 是 GAP 数据长度变更事件报告的链路层最大发送字节数。斜杠三项按开录、首次堆保护、结束时提交尾包之后且提交 `AUDIOEND` 之前排列。未触发时跳过中间值。`acl=65535` 表示当时语音数据通道不可用，`tx=0` 表示尚无有效记录。待发量只反映该 SDK 计数所覆盖的队列。
+
+2026-12-24 构建：Keil C 优化级别由 Level 0（`<Optim>1`）调整为 Level 1（`<Optim>2</Optim>`）；`rc_trans_assembly.c` 的 `RC_TRANS_HEX_LOG_ENABLE=0` 关闭 `[RC] TRANS payload:` / `TRANS raw:` 逐字节打印（保留 `TRANS rx len` 和字段摘要，联调抓包时改回 1）。`ble.bin` 194236 B（工作态固定请求 10 ms、从机延迟 0 A/B；含唤醒清除旧间隔缓存及此前 Flash 优化），Code 178288 / RO-data 8656 / RW-data 9928 / ZI-data 28224，编译 0 错误、0 警告。`RW_IRAM0` 结束地址 `0x20003F78`（0x2378/0x2400，余 136 B）；`RW_IRAM1` 结束地址 `0x2000BBE0`，无余量。`LR_IROM1` 0x30108/0x37000，余 28408 B。构建散列见 `ble.bin.sha256`。
 
 ### 2026-12-17 键值下载：安卓 APP 0x14 连发被判包序错（错误码 5）→ 改为收到当次落盘
 
@@ -493,3 +515,19 @@ CAT1 待发挡下）。现在判据扩大到 **UPG 通知已订阅 = APP 停在�
 - `upg_proto.c`：`irtv` 提交成功后调用 `task_keyscan_note_irtv_download()`（`irstb`/`blestb` 等不触发）。
 - 测试：`test_keys.c` 重写 tv_only 用例（默认 STB HID 蓝灯、刚下 `irtv` 后 TV IR 红灯、tv_only 下 K23 仍 HID 蓝灯、K12/K23 让位、再模拟重启回到 STB）；`test_upg_flow.c` 增加 `irtv`/`irstb` 提交回调计数断言；`test_ir.py`、`test_upg_flow.py` 通过。
 - 构建：0 error 0 warning；`ble.bin` 220848 字节，SHA256 `CC6A28468619AC3A6F689429A98F3BCCE3741858D09F23009BD7499E6734D70F`；Code 200340→200492（+152），RO/RW/ZI 不变，`RW_IRAM0`/`RW_IRAM1` 结束地址不变。**待上板复测**。
+
+### 2026-12-25 按键上报时间变 2027 年：sdk 毫秒时钟实际约 23.3 小时回绕（`cat1_time_sync.c` / `cat1_skt_udp.c`）
+
+客户 2026-12-24 反馈遥控器经常上报 `2027-02-11 09:51:27` 一类按键时间。固件中没有 2027 固定常量，未对时占位时间仍是 `2000-01-01 00:00:00`（`REMOTE_REPORT_FIXED_TIME_BCD`）。
+
+根因：`sdk_timer_get_current_ms()` 不是 32 位毫秒计数。`sysdep.o(IRAM0)` 的 `GetCurrTime` 为 `(rwip_time_get().time * 10) >> 5`，底层是 BLE 核 28 位半时隙计数（312.5 µs/格），周期只有 `2^28 * 10 / 32 = 83,886,080 ms`（`0x05000000`，约 23h18m06s）。`cat1_time_sync.c` 的 `cat1_time_ms_elapsed()` 与 `cat1_skt_udp.c` 的 `cat1_ms_elapsed()` 在 `now < since` 时按 2^32 补回绕，`2^32 - 0x05000000 = 4,211,081,216 ms ≈ 48 天 17:44:41` 被一次性加到墙钟上。旧公式在 `now=0x05000000-5000` 锚定 `2026-12-24 08:06:46`（+8h 为 16:06:46），跨回绕 7 秒后输出 `27 02 11 09 51 34`，与客户看到的 `2027-02-11 09:51:27` 同型（差值即锚点秒差）。Tag10 按键时间在按键入队时取，早于本次 CAT1 上电的 `AT+CCLK?` 重锚，所以 TLV 内时间是 2027，外层帧头对时后正常。
+
+修复：`cat1_time_sync.c` 改用 `app_now_ms()` 并在每次读取把 `s_anchor_sec` 整秒推进、不足 1 秒余量留在 `s_anchor_ms`；`cat1_skt_udp.c` 的 `cat1_ms_elapsed()` 改为 `app_now_ms() - since_ms`；同源的其余 23.3h 回绕问题由下方「统一 32 位毫秒时基」一并修复。新增 `tools/test_time_sync.py` 与 `tools/test_timebase.py`；修复前的旧公式可复现上述 2027 输出。最终构建与回归结果见下节。
+
+### 2026-12-25 统一 32 位毫秒时基（`gmem.c`）：修复其余 23.3 小时回绕计时失准
+
+上节只修了墙钟上报；`app_now_ms()` 原来直接返回 28 位（23.3h 回绕）的 `sdk_timer_get_current_ms()`，导致心跳 `s_next_due_ms` 等绝对期限和一批 `now - since` 超时在 23.3h 边界仍会误判一次。
+
+改动：`bleuart/src/gmem.c` 的 `app_now_ms()` 把 `sdk_timer_get_current_ms()` 每次 `0x05000000 ms` 回绕累加进 `s_app_now_ms`，对外成为真正的 32 位毫秒单调时基（约 49.7 天回绕）；读写用 `__get_PRIMASK()/__disable_irq()/__set_PRIMASK()` 保护，任务与中断并发不丢回绕边沿。直接调用 `sdk_timer_get_current_ms()` 的 `cat1_time_sync.c`、`cat1_skt_udp.c`（22 处）、`cat1_cellinfo.c`、`ble_hid_kbd.c`（`g_last_ble_ms`）、`rc_cat1_bridge.c`、`udp_ota.c`、`main.c` 随机种子全部改走 `app_now_ms()`；`heartbeat.c` 等原有判断恢复其注释所述的 32 位回绕语义。`pm_sleep.c` 的 `br_sleep()` 循环每圈调用 `app_now_ms()`，即使心跳关闭也在 23.3h 前把回绕边沿折进时基。
+
+RAM：新增 8 B 时基状态在 `gmem.o`，`ble_dtss.sct` 将 `gmem.o (+ZI +RW)` 列入 `RW_IRAM0`。心跳周期上限同步收紧：`heartbeat_due()` 的有符号差值只在周期 < 2^31 ms 时成立，`heartbeat_set_period_s()` 截断上限由 4294967 s 改为 `HEARTBEAT_PERIOD_MAX_S = 2147483` s（约 24.8 天）；服务器当前下发的 86400 s（24 h）在范围内、在 24 h 整到期。测试：`tools/test_timebase.py` 从 `gmem.c` 提取真实 `app_now_ms` 代码，用 28 位回绕 mock 时钟覆盖 1 ms 边界、跨 23.3h 连续、多圈跨 2^32、同值重读、PRIMASK 保存恢复；`tools/test_time_sync.py` 覆盖未对时/CCLK/+8h/2^32 回绕/亚秒余量/Tag11 备选；`test_heartbeat.c` 新增 86400 s 与超限截断断言。12 套 Python 回归全部 PASS，`check_static.py` 86 单元、12 条基线 exit 0。Keil 构建 0 error 0 warning：`ble.bin` 194284 B，Code 178332 / RO 8656 / RW 9948 / ZI 28224，`RW_IRAM0` 结束 `0x20003F8C`（余 116 B），`RW_IRAM1` 结束 `0x2000BBE0`（无余量），`LR_IROM1` `0x30148/0x37000` 余 28344 B，SHA256 `0358AE8AFF99CDE2196409245177A4128F3DEA457D5D8E2DC51DB4CDF5E52603`。**待上板复测**：连续运行跨过 23.3h 后确认 86400 s 心跳到期正常上报、按触发 Tag10 的键确认时间正确；另需 49.7 天级老化验证 32 位回绕。

@@ -1,6 +1,6 @@
 /**
  * @file    pm_standby.c
- * @brief   待机态: BLE 省电参数 + CAT1 控制 + LED 关闭
+ * @brief   待机外设门控和 br_sleep 节电，pm_state.c 负责触发 BLE 参数切换
  */
 
 #include "pm_config.h"
@@ -79,6 +79,7 @@ void pm_conn_params_set_working(void)
 {
     peer_t peer = ble_gap_get_peer();
     if (peer == NULL) return;
+    /* A/B：固定请求 10ms / latency 0，取消从机跳过连接事件，验证语音吞吐余量。 */
     le_conn_update_t par;
     par.peer = peer;
     par.intv_min    = PM_WORK_CONN_INTV_MIN;
@@ -143,7 +144,8 @@ static void pm_standby_exit_common(uint8_t restore_working_params)
     /* 恢复 8ms SDK 定时器 (FreeRTOS tick) */
     sdk_timer_resume();
     if (restore_working_params != 0u) {
-        pm_conn_params_set_working();
+        /* 清掉休眠前的工作间隔缓存，统一由主循环延时重新协商工作参数。 */
+        ble_gap_schedule_working_restore();
     }
     pm_clk_on();
     /* Restore V1.2 CAT1 PA4/PA5 and IR PB4 AF2 independently. */
@@ -159,6 +161,6 @@ void pm_standby_exit(void)
 
 void pm_standby_exit_for_sleep(void)
 {
-    /* 休眠若保持连接会继续使用待机参数，避免先恢复 10ms 再切回 50ms */
+    /* 休眠保留连接时继续使用待机参数，直接沿用 50ms。 */
     pm_standby_exit_common(0u);
 }

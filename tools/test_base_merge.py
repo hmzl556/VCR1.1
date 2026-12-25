@@ -44,6 +44,7 @@ static struct {uint32_t CTRL1;} uart1;
 typedef void *peer_t;
 typedef struct{peer_t peer;uint16_t intv_min,intv_max,latency_max,timeout,ce_len_min,ce_len_max;} le_conn_update_t;
 peer_t ble_gap_get_peer(void);
+void ble_gap_schedule_working_restore(void);
 void le_conn_update(const le_conn_update_t *p);
 uint8_t peer_bonded_count(void);
 uint8_t br_sleep_lock_release(void);
@@ -111,9 +112,13 @@ static void delay_n_10us(unsigned n){(void)n;}
  gap=(r/'bleuart/src/ble_gap.c').read_text(encoding='utf-8-sig')
  one=gap[gap.index('static uint32_t s_cccd_retry_tid'):gap.index('// 连接参数更新完成回调')]
  two=gap[gap.index('void ble_gap_connected('):gap.index('static void ble_conn_read_rssi(')]
- (p/'actual_ble_lifecycle.c').write_text(one+two,encoding='utf-8')
+ pairing=gap[gap.index('#define PAIRING_LED_FAST_MS'):]
+ rc=(r/'bleuart/cat1/cat1/ble_rc_svc.c').read_text(encoding='utf-8-sig')
+ cache=rc[rc.index('void ble_rc_svc_clear_conf_cache('):]
+ cache=cache[:cache.index('\n}')+2]
+ (p/'actual_ble_lifecycle.c').write_text(one+two+cache+'\n'+pairing,encoding='utf-8')
  voice=(r/'bleuart/src/app_voice_ctrl.c').read_text(encoding='utf-8-sig')
- (p/'actual_voice_control.c').write_text(voice[voice.index('static QueueHandle_t'):],encoding='utf-8')
+ (p/'actual_voice_control.c').write_text(voice[voice.index('#define VOICE_LINK_RETRY_MS'):],encoding='utf-8')
 
  for name in ['heartbeat','at_urc','baud_sync','rc_hs_flow','rc_hs_off','standby','pm_state','reports','sleep','sdk_tick','ota_safety','ble_lifecycle','voice_control','aes','ota_flow','upg']:
   exe=p/(name+'.exe')

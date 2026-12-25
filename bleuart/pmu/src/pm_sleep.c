@@ -2,25 +2,21 @@
  * @file    pm_sleep.c
  * @brief   休眠态管理 — 保持 BLE 连接进入 br_sleep() 深睡, 按键/心跳唤醒
  * @note    与待机态同一睡眠机制 (br_sleep, 由 SDK 统一管理 BLE modem):
- *          - 进休眠前: 已连接则保持链路并应用待机连接参数(50ms/lat100)
- *            + 停广播 + 外设关断; 无连接(回连/配对超时)则只停广播关外设
+ *          - 进休眠前由状态机请求或沿用待机参数，停止广播并关断外设。
  *          - 睡眠: br_sleep 循环 — 连接事件/modem 周期事件返回后服务协议栈
  *            继续睡, 只有按键 (key_receive/EXTI13) 或心跳到期才退出
- *          - 唤醒: 仍连接则直接回 WORKING 并恢复 10ms 参数; 睡眠期间断链
- *            则按绑定关系走回连/静默并重启广播. bleAdvStat 保持 0xa6,
- *            主循环不会重建栈 — 重建=二次 malloc → 堆耗尽 HardFault
+ *          - 唤醒时仍连接则回 WORKING 并延时恢复工作参数，断链则按绑定关系回连或静默。
+ *            bleAdvStat 保持 0xa6, 主循环不会重建栈 — 重建=二次 malloc → 堆耗尽 HardFault
  *
  * Dependencies:
  *   - cs_core.h    -> cs_schedule() (每次 br_sleep 返回后服务栈事件)
- *   - gap.h        -> peer_t / le_conn_update()
+ *   - gap.h        -> peer_t
  *   - ble_gap.h    -> ble_gap_get_peer()
- *   - pm_standby.h -> pm_conn_params_set_standby()
  *   - keyscan.h    -> KEYSCAN_InfoClear / KEYSCAN_ClearInterrupt
  */
 
 #include "pm_config.h"
 #include "pm_sleep.h"
-#include "pm_standby.h"
 #include <string.h>
 #include "pwr.h"        /* PWR_EnterSLEEPMode, PWR_SLEEPENTRY_WFI */
 #include "rcc.h"        /* RCC */
@@ -28,7 +24,7 @@
 #include "gmem.h"       /* bleAdvStat */
 #include "ble_adv.h"    /* ble_adv_stop() */
 #include "cs_core.h"    /* cs_schedule() — br_sleep 返回后服务栈事件 */
-#include "gap.h"        /* peer_t, le_conn_update() */
+#include "gap.h"        /* peer_t */
 #include "ble_gap.h"    /* ble_gap_get_peer() */
 #include "irc.h"
 #include "userhard.h"   /* CLRLED1, CLRLED2, SETLED1                 */
@@ -184,7 +180,7 @@ static void pm_clear_pending_wake_irqs(void)
  * @return 唤醒原因 (PM_WAKE_REASON_KEYSCAN 或 PM_WAKE_REASON_NONE)
  *
  * 流程:
- *   1. 已连接则保持链路并应用待机连接参数 (50ms/lat100), 停止广播
+ *   1. 已连接则保留链路及已协商的参数, 停止广播
  *   2. 保持 bleAdvStat=0xa6 (唤醒后复用栈, 不重建, 防堆耗尽 HardFault)
  *   3. 喂 IWDG (深睡期间 LSI 停止, IWDG 冻结)
  *   4. 关断非必要外设 (LED/USART1/音频/引脚低功耗配置)
@@ -198,21 +194,6 @@ uint8_t pm_sleep_enter(void)
     uint8_t wake_reason;
 
     PM_LOG("Sleep enter: preparing...");
-
-    /*
-     * 0. 休眠期间保持 BLE 连接(不主动断连):
-     *    已连接时先把连接参数切到待机态 50ms/latency100, 让 br_sleep
-     *    在连接事件之间深睡; 唤醒后若连接仍在则直接回 WORKING.
-     *    无连接(回连/配对超时进入)时保持无连接深睡.
-     *    从待机态切入时 pm_standby_exit_for_sleep() 已保留待机参数,
-     *    这里幂等应用; 从工作态直接进休眠也切到待机参数.
-     */
-    {
-        peer_t peer = ble_gap_get_peer();
-        if (peer != NULL) {
-            pm_conn_params_set_standby();
-        }
-    }
 
     /* 1. Stop BLE advertising if running */
     ble_adv_stop();
@@ -255,8 +236,8 @@ uint8_t pm_sleep_enter(void)
 
     /*
      * ★ 用 br_sleep() 而不是裸 WFI (PWR_EnterSLEEPMode):
-     *   BLE modem 有周期性校准事件(~1-2s, SDK 管理)及连接事件(待机参数
-     *   50ms 间隔 + latency 100, 最多约 5s 监听一次), 裸 WFI 会被唤醒后
+     *   BLE modem 有周期性校准事件(~1-2s, SDK 管理)及连接事件，按当前协商的间隔运行。
+     *   裸 WFI 会被唤醒后
      *   栈/modem 状态不一致 → 乱码打印 + 复位(实测: 睡后 1-2s 必重启)。
      *   br_sleep 负责在保留链路的同时深睡, 时钟由 SDK 恢复, 打印不乱码。
      */
@@ -277,6 +258,7 @@ uint8_t pm_sleep_enter(void)
     g_pm_sleeping = true;
     for (;;) {
         IWDG_ReloadKey();
+        (void)app_now_ms();   /* 推进 32 位时基：心跳关闭时本循环也要把 SDK 28 位回绕折进时基 */
         if (key_receive != 0u || app_keyscan_any_pressed() || heartbeat_due() != 0u) break;
         br_sleep();
         cs_schedule();

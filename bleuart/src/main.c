@@ -285,7 +285,7 @@ int main(void)
 	ir_learn_init(task_keyscan_ir_learn_result);	// 初始化红外学习（PB5 = TIM3_CH2）
 	rc_cat1_init();				// 初始化 Cat.1 模块
 	rc_hs_init();				// 绑定握手算法层（XTEA/密钥/nonce）
-	rc_hs_seed(sdk_timer_get_current_ms() ^ 0x52434853u);	// 种子：开机毫秒 + 固定盐（rc_hs 内部再扩展）
+	rc_hs_seed(app_now_ms() ^ 0x52434853u);	// 种子：开机毫秒 + 固定盐（rc_hs 内部再扩展）
 	app_rtos_init();			// 初始化 RTOS
 
 	pm_state_init();			// 初始化电源管理状态机

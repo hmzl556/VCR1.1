@@ -15,7 +15,7 @@
 #include "cat1_skt_udp.h"
 #include "cat1_udp_config.h"
 #include "remote_reports.h"
-#include "br_timer.h"
+#include "gmem.h"
 #include "co_printf.h"
 #include "br1601x.h"
 #include "ble_adv.h"
@@ -241,7 +241,7 @@ static int udp_ota_chunk_seq_addr_match(uint16_t packet_seq, uint32_t chunk_addr
 
 static uint32_t udp_ota_now_ms(void)
 {
-	return sdk_timer_get_current_ms();
+	return app_now_ms();
 }
 
 static void udp_ota_clear_uplink_cache(void)

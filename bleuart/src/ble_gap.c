@@ -49,6 +49,8 @@
 #include "ble_rc_svc.h"
 #include "ble_bas.h"
 #include "rc_cat1_bridge.h"
+#include "pm_standby.h"
+#include "pm_config.h"
 #include "pm_state.h"       /* 电源管理状态机 — 连接/断连通知 */
 #include "combo_key.h"      /* 组合键管理器 — 解配进行中判断     */
 #include "udp_ota.h"
@@ -126,13 +128,13 @@ static volatile uint8_t s_disconnect_work_pending = 0U;
 #define BLE_CONN_INTV_MIN_LL       0x0001
 #define BLE_CONN_INTV_MAX_LL       0x0004
 
-// 从机延迟范围（单位：连接事件个数）
-#define BLE_CONN_LATENCY_MIN       40 // 最小从机延迟 40 个连接事件（符合GY/T 407-2024 条款附录C.2）
+// 从机延迟范围（单位：连接事件个数）；无符号字段允许 0，工作态 A/B 首选也为 0
 #define BLE_CONN_LATENCY_MAX       100// 最大从机延迟 100 个连接事件（非强制要求，按 BLE 5.0 通用推荐值保留）
 
-// 默认工作态参数（10ms / latency 40）
-#define BLE_CONN_WORK_INTV         0x0008// 默认连接间隔 10ms，符合GY/T 407-2024 条款
-#define BLE_CONN_WORK_LATENCY      40    // 默认从机延迟 40 个连接事件，符合GY/T 407-2024 条款附录C.2
+// 首选工作态参数（固定请求 10ms / latency 0；待机/休眠仍为 50ms / latency 100）
+#define BLE_CONN_WORK_INTV         0x0008// 首选连接间隔 10ms，符合GY/T 407-2024 条款
+#define BLE_CONN_WORK_INTV_MAX     0x0009U// 对端可回退 11.25ms；本次仍按有效快链路使用
+#define BLE_CONN_WORK_LATENCY      0    // A/B：工作态从机延迟 0，取消跳过连接事件
 #define BLE_CONN_WORK_TIMEOUT      800
 
 typedef struct {
@@ -171,7 +173,7 @@ static bool ble_conn_params_is_work_range(uint16_t intv_min, uint16_t intv_max, 
 	if (intv_min > intv_max) {
 		return false;
 	}
-	if (latency < BLE_CONN_LATENCY_MIN || latency > BLE_CONN_LATENCY_MAX) {
+	if (latency > BLE_CONN_LATENCY_MAX) {
 		return false;
 	}
 	return true;
@@ -185,7 +187,7 @@ static void ble_conn_params_set_default(ble_conn_param_store_t *out)
 	out->reserved = 0;
 	out->intv_min = BLE_CONN_WORK_INTV;   // 符合GY/T 407-2024 条款5.1.2.3：10ms 在 5ms~50ms 范围内
 	out->intv_max = BLE_CONN_WORK_INTV;   // 符合GY/T 407-2024 条款5.1.2.3：10ms 在 5ms~50ms 范围内
-	out->latency = BLE_CONN_WORK_LATENCY; // 符合GY/T 407-2024 条款附录C.2：延迟数 40
+	out->latency = BLE_CONN_WORK_LATENCY; // 工作态首选从机延迟 0（A/B）
 	out->timeout = BLE_CONN_WORK_TIMEOUT; // 非强制参数：按 BLE 5.0 通用推荐值保留
 	out->checksum = ble_conn_param_checksum(out);
 }
@@ -244,6 +246,53 @@ static void ble_conn_params_apply(peer_t peer, const ble_conn_param_store_t *par
 
 static uint32_t s_cccd_retry_tid = BR_TIMER_INVALID_HANDLER;
 static uint8_t s_cccd_retry_count, s_connection_generation;
+static uint16_t s_conn_interval;
+/* 新会话从默认 ATT MTU 开始，只接收当前对端的协商结果。 */
+static uint16_t s_att_mtu = 23U;
+static uint16_t s_tx_octets;
+/* 工作态参数恢复：待机/休眠唤醒后先清掉休眠前的间隔缓存，再让栈回主循环延时发
+ * 请求，避免在唤醒调用栈里直接发 L2CAP 更新（实机唤醒后不产生 [GAP] conn upd 回报），
+ * 也避免把休眠前的 8~9 缓存当作唤醒后的实际间隔直接开录。请求挂起期间不重复发送；
+ * 超过 CONN_UPDATE_RETRY_MS 没有回报才允许下一次请求重发。 */
+#define WAKE_CONN_RESTORE_DELAY_MS  50U
+#define CONN_UPDATE_RETRY_MS        900U
+static uint8_t s_conn_update_pending;
+static uint8_t s_wake_restore_armed;
+static uint32_t s_conn_update_pending_ms;
+static void conn_parm_updata_handle(uint8_t event, void *arg);
+
+void ble_gap_schedule_working_restore(void)
+{
+    if (g_peer == NULL || vcr_factory_active()) return;
+    /* 唤醒后的实际间隔未知：定时器发出工作请求并收到新的成功回报前，不按旧缓存开录。 */
+    s_conn_interval = 0u;
+    s_wake_restore_armed = 0u;
+    s_conn_update_pending = 0u;
+    if (conn_update_timer_id != BR_TIMER_INVALID_HANDLER) {
+        (void)sdk_timer_del(conn_update_timer_id);
+        conn_update_timer_id = BR_TIMER_INVALID_HANDLER;
+    }
+    /* 只保留一个待执行的恢复请求，50ms 后由主循环上下文的 sdk 定时器回调发出。 */
+    s_conn_update_pending = 1u;
+    s_conn_update_pending_ms = app_now_ms();
+    s_wake_restore_armed = 1u;
+    conn_update_timer_id = sdk_timer_add(WAKE_CONN_RESTORE_DELAY_MS,
+                                         s_connection_generation, conn_parm_updata_handle, NULL);
+    if (conn_update_timer_id == BR_TIMER_INVALID_HANDLER) {
+        s_conn_update_pending = 0u;
+        s_wake_restore_armed = 0u;
+    }
+}
+
+bool ble_gap_voice_interval_ready(void)
+{
+    /* 19 × 1.25 ms = 23.75 ms；常规 3 帧包每 24 ms 产生一包。
+     * s_conn_interval == 0：本次连接尚无成功的更新回报，初始间隔未知（可能仍是
+     * 慢链路），按未就绪等待首次 [GAP] conn upd 成功且 ≤19 再开录；厂测沿用
+     * 工装 Dongle 设置的间隔，不等待。 */
+    if (vcr_factory_active()) return true;
+    return s_conn_interval != 0U && s_conn_interval <= 19U;
+}
 
 /* HID / 语音(chr0+chr2 双通道) / RC(订阅+本会话 CONF) 全部就绪才停自旋 */
 static int cccd_all_channels_ready(void)
@@ -288,9 +337,32 @@ static void cccd_retry_handle(uint8_t event, void *arg)
 static void conn_parm_updata_handle(uint8_t event,void *arg)
 {
     (void)arg;
-    if (event != s_connection_generation || g_peer == NULL) return;
+    if (event != s_connection_generation || g_peer == NULL ||
+        conn_update_timer_id == BR_TIMER_INVALID_HANDLER) return;
     conn_update_timer_id = BR_TIMER_INVALID_HANDLER;
+    s_wake_restore_armed = 0u;
+    s_conn_update_pending_ms = app_now_ms();
     ble_conn_params_apply(g_peer, &g_last_good_params);
+}
+
+void ble_gap_request_voice_interval(void)
+{
+    if (g_peer == NULL || vcr_factory_active()) return;
+    if (s_conn_update_pending) {
+        if ((uint32_t)(app_now_ms() - s_conn_update_pending_ms) < CONN_UPDATE_RETRY_MS) return;
+        s_conn_update_pending = 0u;
+    }
+    /* 避免连接初期或唤醒后的延时更新在语音请求后套用历史连接参数。 */
+    if (conn_update_timer_id != BR_TIMER_INVALID_HANDLER) {
+        sdk_timer_del(conn_update_timer_id);
+        conn_update_timer_id = BR_TIMER_INVALID_HANDLER;
+    }
+    s_wake_restore_armed = 0u;
+    if (s_conn_interval < BLE_CONN_WORK_INTV || s_conn_interval > BLE_CONN_WORK_INTV_MAX) {
+        s_conn_update_pending = 1u;
+        s_conn_update_pending_ms = app_now_ms();
+        pm_conn_params_set_working();
+    }
 }
 
 // 连接参数更新完成回调，成功时保存参数，失败时保持之前的好参数不变
@@ -362,6 +434,11 @@ void ble_gap_connected(gap_event_t ev, void *ctx, gap_conn_cmpl_t *arg)
     }
     ++s_connection_generation;
     s_cccd_retry_count = 0u;
+    s_conn_interval = 0u;
+    s_att_mtu = 23U;
+    s_tx_octets = 0U;
+    s_conn_update_pending = 0U;
+    s_wake_restore_armed = 0U;
 	//app_usart_dma_enable(ENABLE);
 	co_printf("conn complete, %08X, %02X", (uint32_t)arg->peer, arg->result);
 	bleConnectOk = 0xa6;	// 连接成功标志，语音notify需要！！！！！！
@@ -392,6 +469,9 @@ void ble_gap_disconnected(gap_event_t ev, void *ctx, gap_disc_cmpl_t *arg)
 
     ++s_connection_generation;
     s_cccd_retry_count = 0u;
+    s_conn_update_pending = 0u;
+    s_wake_restore_armed = 0u;
+    s_conn_interval = 0u;
     if (s_cccd_retry_tid != BR_TIMER_INVALID_HANDLER) {
         (void)sdk_timer_del(s_cccd_retry_tid);
         s_cccd_retry_tid = BR_TIMER_INVALID_HANDLER;
@@ -492,7 +572,8 @@ static void ble_gap_peer_conn_par_req(gap_event_t ev, void *ctx, le_peer_conn_pa
 	}
 	le_peer_conn_par_reply(&par, NULL, NULL);
 	le_conn_read_rssi(arg->peer);
-	gatts_exchange_mtu(arg->peer,515);
+	/* 对端已协商 MTU 时保留有效结果，连接参数更新无需再次交换。 */
+	if (s_att_mtu == 23U) gatts_exchange_mtu(arg->peer,515);
 }
 
 static void ble_gap_encrypt_cmpl(gap_event_t ev, void *ctx, encrypt_cmpl_t *arg)
@@ -511,12 +592,9 @@ void ble_peer_pair_req(gap_event_t ev, void *ctx, pairing_req_t *arg)
 	#endif
 }
 
-/** 协商后的 ATT MTU；未协商前为 BLE 默认 23 */
-static uint16_t s_att_mtu = 23u;
-
 void ble_gap_mtu_exchange(gap_event_t ev, void *ctx, att_mtu_ntf_t *arg)
 {
-	if (arg != NULL) {
+	if (arg != NULL && g_peer != NULL && arg->peer == g_peer) {
 		s_att_mtu = arg->mtu;
 		co_printf("[MTU] mtu_exchange_complete: %d\r\n", arg->mtu);
 	}
@@ -527,14 +605,40 @@ uint16_t ble_gap_get_mtu(void)
 	return s_att_mtu;
 }
 
+static void ble_gap_data_len_change(gap_event_t ev, void *ctx, data_len_change_t *arg)
+{
+	(void)ev;
+	(void)ctx;
+	if (arg != NULL && g_peer != NULL && arg->peer == g_peer) {
+		s_tx_octets = arg->maxtxoctets;
+	}
+}
+
+uint16_t ble_gap_get_tx_octets(void)
+{
+	return s_tx_octets;
+}
+
 static void ble_gap_conn_update_cmpl(gap_event_t ev, void *ctx, le_peer_conn_update_cmpl_t *arg)
 {
+	if (arg == NULL || g_peer == NULL || arg->peer != g_peer) return;
+	/* 唤醒后的工作参数请求尚未由定时器发出；此时到达的回报只能属于休眠前请求，
+	 * 不能据此认定唤醒后的链路已是快链路，也不能清掉待发出的恢复请求。 */
+	if (s_wake_restore_armed) {
+		co_printf("[GAP] pre-wake conn upd ignored: result=0x%02X intv=%u lat=%u\r\n",
+		          (unsigned)arg->result, (unsigned)arg->conn_intv, (unsigned)arg->lantency_max);
+		return;
+	}
+	s_conn_update_pending = 0U;
 	// 连接参数更新结果处理：成功则保存为“最新合规参数”
 	if (arg->result == GAP_HCI_STATUS_OK) {
-		/* 只把工作态参数（latency 40）记进 last_good：待机参数 50ms/lat100 是临时状态，
-		 * 一旦记进来，待机中断链回连后 3s 的 ble_conn_params_apply() 会把链路又切回 lat100，
-		 * 而 WORKING 态没有任何地方再补工作参数（pm_standby_exit 只在 STANDBY 出口跑）。 */
-		if (ble_conn_params_is_work_range(arg->conn_intv, arg->conn_intv, arg->lantency_max)
+		s_conn_interval = arg->conn_intv;
+		/* 待机参数 50ms/lat100 不能记进 last_good。只有对端接受首选 10ms + latency 0
+		 * 才更新 last_good；若对端回退 11.25ms 或更高 latency，本次会话仍用
+		 * s_conn_interval 判定就绪，但不把回退值保存成下次 3s/唤醒恢复的首选目标，
+		 * 后续仍重新请求 10ms + latency 0。 */
+		if (arg->conn_intv == BLE_CONN_WORK_INTV
+		    && ble_conn_params_is_work_range(arg->conn_intv, arg->conn_intv, arg->lantency_max)
 		    && arg->lantency_max <= BLE_CONN_WORK_LATENCY) {
 			g_last_good_params.intv_min = arg->conn_intv;
 			g_last_good_params.intv_max = arg->conn_intv;
@@ -566,6 +670,7 @@ static gap_ev_cbk_t ble_gap_ev_cbk[] = {
     {GAP_EV_PAIRING_REQ,            (gap_cbk_t *)ble_peer_pair_req        },// 对端发起的配对请求
     {GAP_EV_ENCRYPT_CMPL,           (gap_cbk_t *)ble_gap_encrypt_cmpl     },// 链路加密完成
     {GAP_EV_ATT_MTU_NOTIFY,         (gap_cbk_t *)ble_gap_mtu_exchange     },
+    {GAP_EV_DATA_LEN_CHANGE,        (gap_cbk_t *)ble_gap_data_len_change  },
     {GAP_EV_LE_CONN_UPDATE_CMPL,    (gap_cbk_t *)ble_gap_conn_update_cmpl },// 连接参数更新完成
 #if BLE_BONDING_PERSIST_ENABLE
     {GAP_EV_PEER_BONDED,            (gap_cbk_t *)ble_gap_peer_bonded      },// 绑定完成，保存配对信息
@@ -581,8 +686,10 @@ int ble_gap_init(void)
 	// 初始化 Flash 访问接口（仅在启用持久化时）
 	Qflash_Init();
 #endif
-	// 先尝试从持久化读取，失败则使用默认合规参数
-	if (!ble_conn_params_load(&g_last_good_params)) {
+	// 先尝试从持久化读取；旧版本保存的 11.25ms 不再作为首选恢复目标
+	if (!ble_conn_params_load(&g_last_good_params)
+	    || g_last_good_params.intv_min != BLE_CONN_WORK_INTV
+	    || g_last_good_params.intv_max != BLE_CONN_WORK_INTV) {
 		ble_conn_params_set_default(&g_last_good_params); // 符合GY/T 407-2024 条款7.2：默认合规参数
 		ble_conn_params_save(&g_last_good_params);
 	}
@@ -672,9 +779,11 @@ peer_t ble_gap_get_peer(void)
 
 
 /* 配对广播 LED2 指示（外壳背面说明）：
- *   配对中（广播、未连接、无绑定）→ 蓝灯【持续快闪】
- *   配对成功（已连接或已绑定）    → 蓝灯【慢闪三下】，随后熄灭
+ *   配对中（尚未绑定，含连接后的配对协商）→ 蓝灯【持续快闪】
+ *   配对成功（当前连接已完成绑定）        → 蓝灯【慢闪三下】，随后熄灭
  * 以上仅在 音量- K7 + 机顶盒业务 K23 组合键触发后 (g_pairing_active=true) 才走这段逻辑。
+ * 厂测上位机通过 Dongle 连接后只做 GATT 不绑定，并立即发送 F7 56 46 厂测帧；
+ * 收到后进入 PAIR_LED_HELD 熄灭，避免把未绑定的厂测链路当成配对中一直快闪。
  * 已连接+已绑定时再按同一组合键（保持原配对，见 combo_key.c combo_pair_keep_linked()）
  * 由 ble_gap_pairing_led_ok() 直接触发蓝灯【慢闪两下】，与 GY/T 407-2024 §7.2 口径一致。 */
 #define PAIRING_LED_FAST_MS       200U   /* 配对中快闪半周期 */
@@ -685,6 +794,7 @@ enum {
 	PAIR_LED_IDLE = 0,      /* 未配对：熄灭 */
 	PAIR_LED_FAST,          /* 配对中：持续快闪 */
 	PAIR_LED_SUCCESS,       /* 配对成功：慢闪三下 */
+	PAIR_LED_HELD,          /* 已识别为厂测工装：熄灭，断开或重配后退出 */
 };
 
 static uint32_t g_pairing_led_ts_ms = 0;
@@ -696,8 +806,8 @@ volatile bool g_pairing_active = false;
 
 void ble_gap_led_indicate(void)
 {
-	bool pairing = g_pairing_active && (ble_gap_get_peer() == NULL) && (peer_bonded_count() == 0);
-	bool paired  = (ble_gap_get_peer() != NULL) || (peer_bonded_count() > 0);
+	bool paired = peer_bonded_count() != 0U;
+	bool pairing = g_pairing_active && !paired;
 	uint32_t now = app_now_ms();
 
 	/* 失败码红灯闪烁期间蓝灯全灭：两灯同时闪，现场根本数不清红灯闪了几下。
@@ -706,6 +816,14 @@ void ble_gap_led_indicate(void)
 		g_pairing_led_state = false;
 		CLRLED2;
 		return;
+	}
+
+	if (g_pairing_led_phase == PAIR_LED_HELD) {
+		g_pairing_led_state = false;
+		CLRLED2;
+		if (g_peer != NULL) return;
+		/* 工装断开：退出抑制，交给下面的正常配对状态机。 */
+		g_pairing_led_phase = PAIR_LED_IDLE;
 	}
 
 	if (pairing) {
@@ -721,7 +839,7 @@ void ble_gap_led_indicate(void)
 	}
 
 	if (g_pairing_led_phase == PAIR_LED_FAST) {
-		if (paired) {
+		if (g_pairing_active && paired) {
 			/* 快闪 → 配对成功：转入慢闪三下 */
 			g_pairing_led_phase = PAIR_LED_SUCCESS;
 			g_pairing_led_left  = (uint8_t)(PAIRING_LED_SUCCESS_TIMES * 2U);
@@ -773,6 +891,16 @@ void ble_gap_pairing_led_restart(void)
 	CLRLED2;
 }
 
+/* 已收到当前工装的 F7 56 46 厂测帧：它不是待绑定的机顶盒，停止配对快闪。
+ * 不修改 g_pairing_active，保留断连后的原有广播/重配状态；重配或断开自动恢复。 */
+void ble_gap_pairing_led_hold(void)
+{
+	g_pairing_led_phase = PAIR_LED_HELD;
+	g_pairing_led_left  = 0U;
+	g_pairing_led_state = false;
+	CLRLED2;
+}
+
 /* 已连接+已绑定时再按配对组合键：保持原配对，蓝灯慢闪两下（2 下 × 2 个 500 ms 半周期）。
  * 复用现有 PAIR_LED_SUCCESS 状态机，不新增静态 RAM。 */
 void ble_gap_pairing_led_ok(void)
@@ -792,6 +920,7 @@ void ble_gap_clear_bonding_info(void)
 
     // 清除配对广播活跃标志
     g_pairing_active = false;
+    ble_rc_svc_clear_conf_cache();
 
     // 先断开当前连接
     peer = ble_gap_get_peer();

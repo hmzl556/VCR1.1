@@ -1,14 +1,16 @@
 #include "mock_merge.h"
 #include "pm_state.c"
-static unsigned bonds,entered,exited,sleeps,resumes,restarts,working_params;
+static unsigned bonds,entered,exited,sleeps,resumes,restarts,working_restores,standby_params;
 static unsigned business_pending;
 static bool ir_busy;static uint8_t hb_pending;
 static peer_t conn_peer;
+void pm_conn_params_set_working(void){assert(0);}
+void pm_conn_params_set_standby(void){++standby_params;}
+void ble_gap_schedule_working_restore(void){++working_restores;}
 volatile bool g_pairing_active;
 volatile uint8_t g_audio_pcm_enabled;
 uint8_t peer_bonded_count(void){return bonds;}
 peer_t ble_gap_get_peer(void){return conn_peer;}
-void pm_conn_params_set_working(void){++working_params;}
 bool task_keyscan_ir_busy(void){return ir_busy;}
 uint8_t cat1_modem_is_busy(void){return modem_busy;}
 uint8_t rc_cat1_has_work(void){return modem_busy || business_pending;}
@@ -62,13 +64,18 @@ int main(void){
  pm_activity_notify(PM_ACTIVITY_KEY);assert(exited==4&&pm_state_get()==PM_STATE_WORKING);
 
  pm_state_transition(PM_STATE_STANDBY);assert(entered==5);
+ assert(standby_params==0); /* STANDBY -> SLEEP 不重复请求已经生效的待机参数 */
  g_pairing_active=true;pm_state_transition(PM_STATE_SLEEP);
  assert(sleeps==1&&resumes==1&&restarts==1&&!g_pairing_active&&pm_state_get()==PM_STATE_RECONNECTING);
- /* 休眠保持连接：唤醒直接回 WORKING 并恢复工作态参数，不重启广播 */
+ assert(exited==5);
  pm_notify_connected();assert(pm_state_get()==PM_STATE_WORKING);
+ conn_peer=(peer_t)1;
  now_ms+=200000;pm_state_transition(PM_STATE_STANDBY);assert(entered==6);
- conn_peer=(peer_t)1;pm_state_transition(PM_STATE_SLEEP);
- assert(sleeps==2&&working_params==1&&restarts==1&&pm_state_get()==PM_STATE_WORKING);
+ pm_state_transition(PM_STATE_SLEEP);
+ assert(sleeps==2&&working_restores==1&&restarts==1&&standby_params==0&&pm_state_get()==PM_STATE_WORKING);
+ /* 从 WORKING 直接休眠才请求待机参数，保持连接唤醒后延时恢复工作参数。 */
+ pm_state_transition(PM_STATE_SLEEP);
+ assert(sleeps==3&&standby_params==1&&working_restores==2&&pm_state_get()==PM_STATE_WORKING);
  puts("PM: SILENT/bond sync, IR/OTA/UPG/voice hard guards, CAT1 soft guard bounded then allowed, "
-      "window reset, standby exit before sleep, retained-connection wake, retained-stack reconnect PASS");
+      "window reset, standby exit before sleep, retained-connection wake (skip duplicate standby, delayed working restore), retained-stack reconnect PASS");
  return 0;}

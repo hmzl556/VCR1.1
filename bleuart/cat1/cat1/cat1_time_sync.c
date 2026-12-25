@@ -1,10 +1,11 @@
 /**
  * @file cat1_time_sync.c
  * @brief CAT1 AT+CCLK? 网络时间锚定，按需推算 YYMMDDhhmmss BCD。
+ * @note  计时用 app_now_ms()（gmem.c 扩展出的 32 位毫秒时基，49.7 天回绕）。
  */
 #include "cat1_time_sync.h"
 #include "co_printf.h"
-#include "br_timer.h"
+#include "gmem.h"
 
 #include <string.h>
 
@@ -13,14 +14,18 @@ static uint8_t  s_from_cclk; /* 1=CCLK 锚点，备选源不得覆盖 */
 static uint32_t s_anchor_sec;
 static uint32_t s_anchor_ms;
 
-static uint32_t cat1_time_ms_elapsed(uint32_t since_ms)
+/*
+ * 把锚点整秒推进到 now_ms 对应的时刻，不足 1 秒的余量留在 s_anchor_ms 里；
+ * 每次读取都推进锚点，避免逐次取整累积误差。
+ */
+static uint32_t cat1_time_anchor_advance(uint32_t now_ms)
 {
-	uint32_t now_ms = sdk_timer_get_current_ms();
+	uint32_t delta_ms = now_ms - s_anchor_ms;
+	uint32_t sec = delta_ms / 1000u;
 
-	if (now_ms >= since_ms) {
-		return now_ms - since_ms;
-	}
-	return (0xFFFFFFFFu - since_ms) + now_ms + 1u;
+	s_anchor_sec += sec;
+	s_anchor_ms += sec * 1000u;
+	return s_anchor_sec;
 }
 
 static uint8_t cat1_time_is_leap(uint16_t year)
@@ -249,7 +254,7 @@ int cat1_time_sync_from_cclk_rsp(const char *rsp)
 	sec2000 = cat1_time_ymdhms_to_sec2000(year, (uint8_t)month, (uint8_t)day,
 	                                      (uint8_t)hour, (uint8_t)min, (uint8_t)sec);
 	s_anchor_sec = sec2000;
-	s_anchor_ms = sdk_timer_get_current_ms();
+	s_anchor_ms = app_now_ms();
 	s_valid = 1u;
 	s_from_cclk = 1u;
 	return 0;
@@ -306,7 +311,7 @@ int cat1_time_sync_from_bcd6_fallback(const uint8_t bcd[6], int8_t local_tz_hour
 	}
 
 	s_anchor_sec = sec2000;
-	s_anchor_ms = sdk_timer_get_current_ms();
+	s_anchor_ms = app_now_ms();
 	{
 		uint8_t first = (s_valid == 0u);
 
@@ -318,14 +323,11 @@ int cat1_time_sync_from_bcd6_fallback(const uint8_t bcd[6], int8_t local_tz_hour
 
 int cat1_time_get_bcd6(uint8_t out[6])
 {
-	uint32_t now_sec;
-
 	if (out == NULL || s_valid == 0u) {
 		return -1;
 	}
 
-	now_sec = s_anchor_sec + (cat1_time_ms_elapsed(s_anchor_ms) / 1000u);
-	cat1_time_sec2000_to_bcd6(now_sec, out);
+	cat1_time_sec2000_to_bcd6(cat1_time_anchor_advance(app_now_ms()), out);
 	return 0;
 }
 
@@ -339,7 +341,7 @@ int cat1_time_get_bcd6_offset(uint8_t out[6], int8_t offset_hours)
 		return -1;
 	}
 
-	now_sec = s_anchor_sec + (cat1_time_ms_elapsed(s_anchor_ms) / 1000u);
+	now_sec = cat1_time_anchor_advance(app_now_ms());
 	offset_sec = (int32_t)offset_hours * 3600;
 	if (offset_sec >= 0) {
 		now_sec += (uint32_t)offset_sec;

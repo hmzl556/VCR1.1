@@ -9,7 +9,8 @@ using PushButtonState = System.Windows.Forms.VisualStyles.PushButtonState;
 namespace VcrFactory {
     internal sealed partial class MainForm {
         internal const int RssiTest = 12;
-        internal static readonly int[] TestProjects = {2, 3, 4, 6, 7, 5, 11, 8, RssiTest};
+        internal const int ChipIdTest = 13;
+        internal static readonly int[] TestProjects = {ChipIdTest, 2, 3, 4, 6, 7, 5, 11, 8, RssiTest};
         readonly ComboBox testMode = new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList, Dock=DockStyle.Fill, AccessibleName="测试模式"};
         int activeMode=1;
         readonly CheckedListBox enabledTests = new CheckedListBox();
@@ -34,6 +35,7 @@ namespace VcrFactory {
                 case 5: return "红外 K1 (NEC)";
                 case 6: return "CAT1 UART";
                 case 7: return "SIM ICCID";
+                case ChipIdTest: return "芯片 ChipID";
                 case 8: return "MIC 1 kHz 测试";
                 case 11: return "红外 K2 (RC6)";
                 case RssiTest: return "BLE RSSI 射频强度";
@@ -192,6 +194,7 @@ namespace VcrFactory {
 
         static Color ProjectStatusColor(string state) {
             switch(state) {
+                case VersionReadState:
                 case "PASS": return Color.FromArgb(202,239,211);
                 case "FAIL": return Color.FromArgb(255,213,213);
                 case "未测试": return Color.White;
@@ -584,19 +587,21 @@ namespace VcrFactory {
         }
 
         void ShowAudioMetrics(VoiceCapture voice,AudioMetrics audio) {
-            SetAudioValue(0,audio==null?null:audio.Frequency.ToString("F1"));
-            SetAudioValue(1,audio==null?null:audio.Amplitude.ToString("F1"));
-            SetAudioValue(2,audio==null?null:audio.Snr.ToString("F1"));
-            SetAudioValue(3,audio==null?null:audio.Thd.ToString("F2"));
-            SetAudioValue(4,voice==null || !voice.Started?null:AudioMetrics.SampleRate.ToString());
-            SetAudioValue(5,voice==null || !voice.Started?null:voice.Loss.ToString("F1"));
-            SetAudioValue(6,voice==null?null:voice.Received.ToString());
-            SetAudioValue(7,voice==null?null:voice.Lost.ToString());
-            SetAudioValue(8,voice==null?null:voice.Invalid.ToString());
+            SetAudioValue(AudioField.Frequency,audio==null?null:audio.Frequency.ToString("F1"));
+            SetAudioValue(AudioField.Amplitude,audio==null?null:audio.Amplitude.ToString("F1"));
+            SetAudioValue(AudioField.Snr,audio==null?null:audio.Snr.ToString("F1"));
+            SetAudioValue(AudioField.Thd,audio==null?null:audio.Thd.ToString("F2"));
+            SetAudioValue(AudioField.SampleRate,voice==null || !voice.Started?null:AudioMetrics.SampleRate.ToString());
+            SetAudioValue(AudioField.Loss,voice==null || !voice.Started?null:voice.Loss.ToString("F1"));
+            SetAudioValue(AudioField.Received,voice==null?null:voice.Received.ToString());
+            SetAudioValue(AudioField.Lost,voice==null?null:voice.Lost.ToString());
+            SetAudioValue(AudioField.Invalid,voice==null?null:voice.Invalid.ToString());
         }
 
-        void SetAudioValue(int index,string value) {
-            audioValues[index].Text=value??"";
+        void SetAudioValue(AudioField field,string value) {
+            var box=audioValues[(int)field];
+            box.Text=value??"";
+            box.BackColor=SystemColors.Window;
         }
 
         internal bool TestAudioMetricFields() {
@@ -623,7 +628,46 @@ namespace VcrFactory {
             }
 
             ResetAudio();
-            return Array.TrueForAll(audioValues,value=>value.Text.Length==0);
+            return Array.TrueForAll(audioValues,value=>value.Text.Length==0) && TestMicFailureDisplay();
+        }
+
+        bool TestMicFailureDisplay() {
+            limits=StationLimits.Parse(new[]{"RssiAverageMin=-65","AmpMin=-35","Confirmed=1"});
+            capture=new VoiceCapture {Started=true,Ended=true,Received=394,Lost=1};
+            toneCompleted=true;
+            var measured=new AudioMetrics {Frequency=1000,Amplitude=-35.2,Snr=13.9,Thd=1.96};
+            ShowAudioMetrics(capture,measured);
+            string detail;
+            string amplitude=String.Format("幅值偏低（{0:F1} dBFS，要求 ≥ {1:F1} dBFS）",measured.Amplitude,limits.AmpMin);
+            var failColor=ProjectStatusColor("FAIL");
+            if(ShowMicResult(measured,null,null,"实测数据",out detail)!="FAIL" ||
+                !rows[8].SubItems[2].Text.StartsWith(amplitude,StringComparison.Ordinal) ||
+                audioValues[(int)AudioField.Amplitude].BackColor!=failColor ||
+                audioValues[(int)AudioField.Snr].BackColor!=SystemColors.Window)return false;
+
+            measured.Snr=11;
+            capture.Lost=20;
+            ShowAudioMetrics(capture,measured);
+            if(ShowMicResult(measured,null,null,"实测数据",out detail)!="FAIL" ||
+                !rows[8].SubItems[2].Text.StartsWith("丢帧率超限、幅值偏低、信噪比不足",StringComparison.Ordinal) ||
+                !rows[8].ToolTipText.Contains(Environment.NewLine+amplitude) ||
+                audioValues[(int)AudioField.Loss].BackColor!=failColor ||
+                audioValues[(int)AudioField.Snr].BackColor!=failColor)return false;
+            testOrder=new[]{8};
+            foreach(var record in RunRows()) if(record[10]!=detail)return false;
+
+            limits.Confirmed=false;
+            capture.Lost=1;
+            ShowAudioMetrics(capture,measured);
+            if(ShowMicResult(measured,null,null,"实测数据",out detail)!="已测" ||
+                !Array.TrueForAll(audioValues,box=>box.BackColor==SystemColors.Window))return false;
+
+            ResetAudio();
+            capture=new VoiceCapture();
+            if(ShowMicResult(null,"语音启动超时",null,"实测数据",out detail)!="未完成" ||
+                !rows[8].SubItems[2].Text.StartsWith("语音启动超时",StringComparison.Ordinal))return false;
+            ResetAudio();
+            return Array.TrueForAll(audioValues,box=>box.Text=="" && box.BackColor==SystemColors.Window);
         }
 
         sealed class MetricNameLabel : Label {
@@ -765,8 +809,14 @@ namespace VcrFactory {
         }
 
         internal bool TestV04() {
-            var legacy=StationLimits.Parse(new[]{"TestOrder=2,3,4,6,7,5,11,8","RssiMin=-75","Confirmed=1"});
-            if(legacy.Confirmed || legacy.RssiAverageMin!=-65 || legacy.RssiSamples!=20 || legacy.Order().Length!=9)return false;
+            var legacy=StationLimits.Parse(new[]{"TestOrder=2,3,4,6,7,5,11,8","RssiMin=-75","Confirmed=1","Version=obsolete"});
+            int[] legacyOrder=legacy.Order();
+            if(legacy.Confirmed || legacy.RssiAverageMin!=-65 || legacy.RssiSamples!=20 || legacyOrder.Length!=10 ||
+                legacyOrder[0]!=ChipIdTest || legacyOrder[9]!=RssiTest ||
+                TestProjects[0]!=ChipIdTest || TestProjects[1]!=2)return false;
+            var moved=StationLimits.Parse(new[]{"TestOrder=2,7,13,4","RssiAverageMin=-65"});
+            if(moved.Order().Length!=4 || moved.Order()[0]!=ChipIdTest || moved.Order()[1]!=2)return false;
+            if(Array.Exists(legacy.Lines(),line=>line.StartsWith("Version=",StringComparison.Ordinal)))return false;
             var subset=StationLimits.Parse(new[]{"TestOrder=2,7","RssiMin=-75"});
             if(subset.Order().Length!=2 || editingTests || TryUnlockProjects("0001") || !TryUnlockProjects("0000"))return false;
             limits=legacy.WithProjects(new[]{RssiTest});
@@ -795,7 +845,13 @@ namespace VcrFactory {
             if(step!=0 || OverallResult()!="PASS" || rssiValues.Count!=2 ||
                 rows[RssiTest].SubItems[2].Text!="2/2 次；平均 -65.0，最大 -60，最小 -70 dBm")return false;
             if(!MatchesHistory(new[]{"20261219_172008_082_112233AABBCC","","",target,"89860000000000001234","03070000","DEBUG","","",""},
-                "2026-12-19","11:22:33","001234","0307","DEBUG"))return false;
+                new DateTime(2026,12,19,17,20,0),new DateTime(2026,12,19,17,20,8),"11:22:33","","001234","0307","DEBUG"))return false;
+            if(MatchesHistory(new[]{"20261219_172008_082_112233AABBCC","","",target,"00112233445566778899AABBCCDDEEFF",
+                "89860000000000001234","03070000","DEBUG","","",""},
+                new DateTime(2026,12,19,17,20,9),new DateTime(2026,12,19,18,0,0),"11:22:33","00112233","001234","0307","DEBUG"))return false;
+            if(!MatchesHistory(new[]{"20261219_172008_082_112233AABBCC","","",target,"00112233445566778899AABBCCDDEEFF",
+                "89860000000000001234","03070000","DEBUG","","",""},
+                new DateTime(2026,12,19,17,20,8),new DateTime(2026,12,19,17,20,8),"11:22:33","00112233","001234","0307","DEBUG"))return false;
             StartManualTest(RssiTest);
             ExpectRssi(DateTime.UtcNow.AddSeconds(-4));
             PollRssi(DateTime.UtcNow);
@@ -820,7 +876,7 @@ namespace VcrFactory {
             limits.Confirmed=true;
             handle=0;gattReady=armed=true;
             BeginRun(limits.Order());
-            Set(2,"PASS","03070000");
+            Set(2,VersionReadState,"03070000");
             completedTests.Add(2);
             rows[3].Checked=rows[4].Checked=true;
             RunOrCancelSelectedTest();
@@ -835,7 +891,7 @@ namespace VcrFactory {
             if(step!=0 || !factory.Enabled || keyCount!=1 || remoteKeys.TestedMask!=1 || rows[3].Checked ||
                 rows[3].SubItems[1].Text!="未完成" || !rows[3].SubItems[2].Text.StartsWith("手动取消；1/29") ||
                 OverallResult()!="PARTIAL" || queuedTests.Count!=0 || rows[4].SubItems[1].Text!="未测试" ||
-                !completedTests.Contains(2) || rows[2].SubItems[1].Text!="PASS" || runTest.Text!="开始所选测试")return false;
+                !completedTests.Contains(2) || rows[2].SubItems[1].Text!=VersionReadState || runTest.Text!="开始所选测试")return false;
 
             StartManualTest(3);
             if(step!=3 || keyCount!=0)return false;

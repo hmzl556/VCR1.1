@@ -45,12 +45,12 @@ namespace VcrFactory {
     internal sealed class StationLimits {
         public int BatMin=3450,BatMax=4200,RssiAverageMin=-65,RssiSamples=20;
         public double AmpMin=-35,AmpMax=-3,FreqMin=950,FreqMax=1050,SnrMin=12,ThdMax=15,LossMax=3;
-        public string Version="03070000", SbcDecoder="VCRSbcDecode.exe", Station="VCR-01", Operator="";
+        public string SbcDecoder="VCRSbcDecode.exe", Station="VCR-01", Operator="";
         public bool Confirmed=false;
         public string Keys="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29";
         public uint KeyMask(){uint m=0;foreach(string token in Keys.Split(',')){int n;if(!Int32.TryParse(token,out n)||n<1||n>29)return 0;uint bit=1u<<(n-1);if((m&bit)!=0)return 0;m|=bit;}return m;}
         // TestOrder stores the enabled projects and their display order.
-        public string TestOrder="2,3,4,6,7,5,11,8,12", IrK1="NEC,51,DC", IrK2="RC6,26,0C";
+        public string TestOrder="13,2,3,4,6,7,5,11,8,12", IrK1="NEC,51,DC", IrK2="RC6,26,0C";
         public int TimeoutSeconds=20, KeySeconds=180, RecordingSeconds=120;
         int[] ParseOrder() {
             var values=new List<int>();
@@ -83,7 +83,6 @@ namespace VcrFactory {
                 if(k=="IrK2"){a.IrK2=v.ToUpperInvariant();continue;}
                 if(k=="Station"){a.Station=v;continue;}
                 if(k=="Operator"){a.Operator=v;continue;}
-                if(k=="Version") {a.Version=v;continue;}
                 if(k=="SbcDecoder") {a.SbcDecoder=v;continue;}
                 if(k=="Confirmed") {a.Confirmed=v=="1";continue;}
                 if(k=="RssiAverageMin") {
@@ -109,17 +108,48 @@ namespace VcrFactory {
                 }
             }
             if(!hasConnectedRssiLimits) {
-                // Full V0.3 profiles get the new test. Custom subsets retain their selection.
-                if(a.Order().Length==8 && Array.IndexOf(a.Order(),MainForm.RssiTest)<0) a.TestOrder+=","+MainForm.RssiTest;
+                // Full V0.3 profiles get the new tests. Custom subsets retain their selection.
+                if(a.Order().Length==8 && Array.IndexOf(a.Order(),MainForm.RssiTest)<0)
+                    a.TestOrder=MainForm.ChipIdTest+","+a.TestOrder+","+MainForm.RssiTest;
                 a.Confirmed=false;
+            }
+            int[] order=a.Order();
+            if(order!=null && Array.IndexOf(order,MainForm.ChipIdTest)>0) {
+                var moved=new List<int>(order);
+                moved.Remove(MainForm.ChipIdTest);
+                moved.Insert(0,MainForm.ChipIdTest);
+                a.TestOrder=String.Join(",",moved);
             }
             return a;
         }
-        public bool Valid {get {return ParseOrder()!=null && KeyMask()!=0 && TimeoutSeconds>=10 && TimeoutSeconds<=120 
-            && RecordingSeconds>=10 && RecordingSeconds<=120 && KeySeconds>=30 && KeySeconds<=300 && Regex.IsMatch(IrK1,@"^(NEC|RC6),[0-9A-F]{2},[0-9A-F]{2}$") && Regex.IsMatch(IrK2,@"^(NEC|RC6),[0-9A-F]{2},[0-9A-F]{2}$") && RssiAverageMin>=-127 && RssiAverageMin<=0 && RssiSamples>=1 && RssiSamples<=100 && !String.IsNullOrWhiteSpace(Station) && BatMin>0 && BatMax>BatMin && FreqMin>0 && FreqMax>FreqMin && FreqMax<8000 && AmpMin<AmpMax && AmpMax<=0 && SnrMin>=0 && ThdMax>=0 && ThdMax<=100 && LossMax>=0 && LossMax<=100;}}
+        public bool Valid {get {return InvalidField()==null;}}
+
+        public string InvalidField() {
+            if(ParseOrder()==null)return "TestOrder";
+            if(KeyMask()==0)return "Keys";
+            if(TimeoutSeconds<10 || TimeoutSeconds>120)return "TimeoutSeconds";
+            if(RecordingSeconds<10 || RecordingSeconds>120)return "RecordingSeconds";
+            if(KeySeconds<30 || KeySeconds>300)return "KeySeconds";
+            const string infrared=@"^(NEC|RC6),[0-9A-F]{2},[0-9A-F]{2}$";
+            if(!Regex.IsMatch(IrK1,infrared))return "IrK1";
+            if(!Regex.IsMatch(IrK2,infrared))return "IrK2";
+            if(RssiAverageMin<-127 || RssiAverageMin>0)return "RssiAverageMin";
+            if(RssiSamples<1 || RssiSamples>100)return "RssiSamples";
+            if(String.IsNullOrWhiteSpace(Station))return "Station";
+            if(BatMin<=0)return "BatMin";
+            if(BatMax<=BatMin)return "BatMax";
+            if(!(FreqMin>0))return "FreqMin";
+            if(!(FreqMax>FreqMin && FreqMax<8000))return "FreqMax";
+            if(!(AmpMin<AmpMax))return "AmpMin";
+            if(!(AmpMax<=0))return "AmpMax";
+            if(!(SnrMin>=0))return "SnrMin";
+            if(!(ThdMax>=0 && ThdMax<=100))return "ThdMax";
+            if(!(LossMax>=0 && LossMax<=100))return "LossMax";
+            return null;
+        }
         public string[] Lines() {
             return new[]{"Keys="+Keys,"TestOrder="+TestOrder,"IrK1="+IrK1,"IrK2="+IrK2,"TimeoutSeconds="+TimeoutSeconds,"KeySeconds="+KeySeconds,"Station="+Station,"Operator="+Operator,"RssiAverageMin="+RssiAverageMin,"RssiSamples="+RssiSamples,"BatMin="+BatMin,"BatMax="+BatMax,"AmpMin="+F(AmpMin),"AmpMax="+F(AmpMax),"FreqMin="+F(FreqMin),"FreqMax="+F(FreqMax),
-              "SnrMin="+F(SnrMin),"ThdMax="+F(ThdMax),"LossMax="+F(LossMax),"Version="+Version,"SbcDecoder="+SbcDecoder,"RecordingSeconds="+RecordingSeconds,"Confirmed="+(Confirmed?"1":"0")};
+              "SnrMin="+F(SnrMin),"ThdMax="+F(ThdMax),"LossMax="+F(LossMax),"SbcDecoder="+SbcDecoder,"RecordingSeconds="+RecordingSeconds,"Confirmed="+(Confirmed?"1":"0")};
         }
         public void Save(string file) {
             string temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -136,8 +166,10 @@ namespace VcrFactory {
         readonly MemoryStream sbc=new MemoryStream();
         public bool Started,Ended;
         public int Received,Lost,Invalid;
+        public int RecordedSamples {get {return Received*128;}}
         public int AcceptedBytes {get {return (int)sbc.Length;}}
-        uint expected, expectedTs;
+        uint expectedPacket, expectedTs;
+        bool packetSn=true, frameSn=true;
         static uint U32(byte[] p,int n) {return ((uint)p[n]<<24)|((uint)p[n+1]<<16)|((uint)p[n+2]<<8)|p[n+3];}
         public void Feed(byte[] p) {
             if(p.Length==5 && Encoding.ASCII.GetString(p)=="START") {if(!Started) Started=true;return;}
@@ -145,15 +177,22 @@ namespace VcrFactory {
             if(!Started || Ended || p.Length<76 || (p.Length-8)%68!=0) {Invalid++;return;}
             int frames=(p.Length-8)/68; if(frames>3) {Invalid++;return;}
             uint seq=U32(p,0),ts=U32(p,4);
-            uint gap=unchecked(seq-expected);
-            if(gap>10000 || unchecked(ts-expectedTs)!=gap*8) {Invalid+=frames;return;}
+            uint delta=unchecked(ts-expectedTs);
+            uint gap=delta/8;
+            // A missing packet accounts for at least one missing audio frame.
+            // Older firmware wrote the first frame index into SN.
+            bool isPacketSn=packetSn && unchecked(seq-expectedPacket)<=gap;
+            bool isFrameSn=frameSn && seq==ts/8;
+            if(gap>10000 || delta%8!=0 || (!isPacketSn && !isFrameSn)) {Invalid+=frames;return;}
+            packetSn=isPacketSn;frameSn=isFrameSn;
             Lost+=(int)gap;
             for(int i=0;i<frames;i++) {
                 int off=8+68*i;
                 if(!IsValidFrame(p,off)) {Invalid++;continue;}
                 sbc.Write(p,off,68);Received++;
             }
-            expected=unchecked(seq+(uint)frames);expectedTs=unchecked(ts+(uint)frames*8);
+            expectedPacket=unchecked(seq+1);
+            expectedTs=unchecked(ts+(uint)frames*8);
         }
         public double Loss {get {return Received+Lost==0?100:100.0*Lost/(Received+Lost);}}
         public byte[] Bytes {get {return sbc.ToArray();}}
@@ -236,7 +275,7 @@ namespace VcrFactory {
     }
 
     // Minimal OOXML workbook with explicitly typed text cells, preserving
-    // ICCID's complete 18-20 characters when opened in Excel.
+    // ICCID's complete 18-20 characters and ChipID's 32 hex digits in Excel.
     internal static class XlsxExport {
         static void Part(System.IO.Compression.ZipArchive z,string name,string body) {
             using(var w=new StreamWriter(z.CreateEntry(name).Open(),new UTF8Encoding(false)))w.Write(body);
@@ -250,7 +289,7 @@ namespace VcrFactory {
                 Part(z,"xl/_rels/workbook.xml.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
                 using(var w=System.Xml.XmlWriter.Create(z.CreateEntry("xl/worksheets/sheet1.xml").Open(),new System.Xml.XmlWriterSettings{Encoding=new UTF8Encoding(false),CloseOutput=true})) {
                     w.WriteStartElement("worksheet","http://schemas.openxmlformats.org/spreadsheetml/2006/main");
-                    w.WriteStartElement("cols","http://schemas.openxmlformats.org/spreadsheetml/2006/main");for(int c=1;c<=10;c++){w.WriteStartElement("col","http://schemas.openxmlformats.org/spreadsheetml/2006/main");w.WriteAttributeString("min",c.ToString());w.WriteAttributeString("max",c.ToString());w.WriteAttributeString("width",c==10?"48":c==1||c==5?"24":"18");w.WriteAttributeString("customWidth","1");w.WriteEndElement();}w.WriteEndElement();
+                    w.WriteStartElement("cols","http://schemas.openxmlformats.org/spreadsheetml/2006/main");for(int c=1;c<=9;c++){w.WriteStartElement("col","http://schemas.openxmlformats.org/spreadsheetml/2006/main");w.WriteAttributeString("min",c.ToString());w.WriteAttributeString("max",c.ToString());w.WriteAttributeString("width",c==1?"24":c==3?"36":c==2||c==4?"22":c==9?"44":"18");w.WriteAttributeString("customWidth","1");w.WriteEndElement();}w.WriteEndElement();
                     w.WriteStartElement("sheetData","http://schemas.openxmlformats.org/spreadsheetml/2006/main");int rn=0;
                     foreach(string[] row in rows){w.WriteStartElement("row","http://schemas.openxmlformats.org/spreadsheetml/2006/main");w.WriteAttributeString("r",(++rn).ToString());
                         foreach(string value in row){w.WriteStartElement("c","http://schemas.openxmlformats.org/spreadsheetml/2006/main");w.WriteAttributeString("t","inlineStr");w.WriteStartElement("is","http://schemas.openxmlformats.org/spreadsheetml/2006/main");w.WriteStartElement("t","http://schemas.openxmlformats.org/spreadsheetml/2006/main");w.WriteAttributeString("xml","space",null,"preserve");w.WriteString(value??"");w.WriteEndElement();w.WriteEndElement();w.WriteEndElement();}
