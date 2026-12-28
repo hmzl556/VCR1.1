@@ -19,6 +19,7 @@ static uint8_t s_rc_conf_valid;
 static uint8_t s_rc_conf_session;
 static peer_t s_rc_peer;
 static uint8_t s_rc_cccd_subscribed;
+static uint8_t s_rt_flags;
 static gatt_chr_t s_chr_status=(void*)0x1234,s_chr_key_notify=(void*)0x5678;
 static unsigned notify_count,indicate_count,trans_resets,policy_fills;
 static rc_status_t last_notified,last_indicated;
@@ -79,7 +80,22 @@ int main(void){
  assert(s_rc_cccd_subscribed==1&&indicate_count==2&&notify_count==1&&s_rc_status.state==RC_STATE_READY);
  /* 恢复后 STB 正常 CONF 仍可重入 */
  assert(rc_conf_apply(valid,RC_CONF_LEN,p)==0&&notify_count==2&&indicate_count==2&&!ble_rc_svc_needs_restore()&&s_rc_status.state==RC_STATE_READY);
- puts("RC session: invalid CONF atomic rejection, valid CONF READY, disconnect keeps valid, connect-time restore re-READYs via Indicate before first mirror, 6s force idempotent, session-scoped CONF flag, normal CONF re-entry PASS");
+ /* 回连竞态：RC-TRANS 已组装并 BUSY，等待 CAT1 上电时又收到 CONF。
+  * 必须保留 BUSY/pack/result 和汇编缓冲，不重置会话，不推送 READY；只更新配置。 */
+ {unsigned n0=notify_count,i0=indicate_count,t0=trans_resets,p0=policy_fills;
+  s_rc_status.state=RC_STATE_BUSY;
+  s_rc_status.result=RC_RESULT_NONE;
+  s_rc_status.pack_index=0x00000018u;
+  assert(rc_conf_apply(valid,RC_CONF_LEN,p)==0);
+  assert(s_rc_status.state==RC_STATE_BUSY&&s_rc_status.result==RC_RESULT_NONE&&s_rc_status.pack_index==0x00000018u);
+  assert(notify_count==n0&&indicate_count==i0&&trans_resets==t0&&policy_fills==p0+1);
+  assert(s_rc_conf_valid&&s_rc_conf_session&&!ble_rc_svc_needs_restore());
+  /* 上传结束后（DONE）再收到 CONF，恢复原来的会话重置 + READY 路径。 */
+  s_rc_status.state=RC_STATE_DONE;
+  assert(rc_conf_apply(valid,RC_CONF_LEN,p)==0);
+  assert(s_rc_status.state==RC_STATE_READY&&notify_count==n0+1&&trans_resets==t0+1&&policy_fills==p0+2);
+ }
+ puts("RC session: invalid CONF atomic rejection, valid CONF READY, disconnect keeps valid, connect-time restore re-READYs via Indicate before first mirror, 6s force idempotent, session-scoped CONF flag, normal CONF re-entry, BUSY CONF keeps upload state and no reset, DONE CONF resumes reset PASS");
  return 0;
 }
 '''

@@ -29,6 +29,12 @@
 #include "flash_layout.h"   /* CTRL_TARGET_* — APP 下发的控制目标 */
 #include "bat_adc.h"        /* bat_is_low — 低电告警判定 */
 
+/* APP 只连接模式的对端是手机，不是机顶盒：按键/语音/低电不能走 HID，也不按 BLE 已连路由。 */
+static bool stb_ble_link_active(void)
+{
+    return ble_gap_get_peer() != NULL && !ble_gap_app_connect_active();
+}
+
 /* ====== 键值下载失败码闪灯 ======
  * 客户现场接不到调试串口，下载失败后只能用灯告诉操作者失败原因。
  * 红灯（LED1）闪 N 下（N = UPG_ERR_* 的值），码表见 upg_proto.h。
@@ -177,7 +183,8 @@ static bool s_hid_key_sent;
  * 主动切换方式：
  *   组合键 音量+ & 主页 -> 切机顶盒（§6.1.3）
  *   组合键 音量+ & 菜单 -> 切电视  （§6.1.3）
- *   直播业务键：电视模式下先补发电视指令，再切机顶盒（脚注 c）
+ *   直播业务键：电视模式（含仅下载 irtv 后临时控电视 tv_only）下先补发电视指令，
+ *               再切机顶盒并向机顶盒发送（脚注 c）
  *   电视机业务键：切电视并只发电视（脚注 d）
  * 模式为易失状态，休眠/复位后回到默认机顶盒模式。 */
 #define CONTROL_MODE_STB 0u
@@ -189,8 +196,10 @@ static uint8_t s_control_mode = CONTROL_MODE_STB;
  *   CTRL_FLAG_USER_SET      用户主动切换过控制模式（直播业务键 / 电视机业务键 /
  *                           task_keyscan_set_control_mode）；此后不再被 tv_only 覆盖。
  *   CTRL_FLAG_TV_DL_TVONLY  本次上电内刚通过 APP 下载完纯电视机键值（irdl 的 irtv）。
- *                           仅此时 tv_only 改道生效；重启后标志清 0，回到默认机顶盒模式，
- *                           不会因为遥控器里只有 irtv 就每次开机都改成控电视。
+ *                           仅控制目标为 1（电视机和机顶盒）时置位并让 tv_only 生效；
+ *                           目标 2/3/4 锁定对象明确，下载只更新键值，不改按键路由。
+ *                           重启后标志清 0，回到默认机顶盒模式，不会因为遥控器里
+ *                           只有 irtv 就每次开机都改成控电视。
  */
 #define CTRL_FLAG_USER_SET       0x01u
 #define CTRL_FLAG_TV_DL_TVONLY   0x02u
@@ -257,7 +266,7 @@ void task_keyscan_set_ctrl_target(uint8_t target)
  *                           用于与长按 5s 后的学习模式红灯常亮区分；
  *           电视模式      —— 红灯，按住常亮；
  *           机顶盒模式    —— 已连蓝牙蓝灯、未连蓝牙红灯，按住常亮；
- *           刚下载纯电视键值（tv_only）—— 普通键实际走电视红外，按红灯显示；
+ *           刚下载纯电视键值（tv_only，仅目标 1）—— 普通键实际走电视红外，按红灯显示；
  *                           K23 直播业务 / K2 机顶盒电源仍固定走机顶盒，不按 tv_only 变色。
  *         注意：灯已不再代表「真的发出去了」，路由是否正确请看串口日志。
  */
@@ -287,7 +296,7 @@ static void keyscan_led_key_press(void)
         task_keyscan_red_led(true);
         return;
     }
-    if (ble_gap_get_peer() != NULL) {
+    if (stb_ble_link_active()) {
         task_keyscan_red_led(false);
         task_keyscan_blue_led(true);
     } else {
@@ -320,6 +329,9 @@ static void low_bat_check_on_press(void)
     if ((s_low_bat_flags & LOW_BAT_FLAG_WARNED) != 0u) {
         return;
     }
+    if (bat_charge_active() != 0u) {
+        return;
+    }
     if (bat_is_low() != 0u) {
         s_low_bat_pending = true;
     }
@@ -330,7 +342,11 @@ static void low_bat_start_warning(void)
 {
     bool via_ble = false;
 
-    if (ble_gap_get_peer() != NULL) {
+    if (bat_charge_active() != 0u) {
+        s_low_bat_pending = false;
+        return;
+    }
+    if (stb_ble_link_active()) {
         via_ble = hid_kbd_send_low_battery_kbd();
     }
     if (!via_ble) {
@@ -352,6 +368,17 @@ static void low_bat_start_warning(void)
 static void low_bat_blink_poll(uint32_t now_ms)
 {
     if (s_low_bat_left == 0u) {
+        return;
+    }
+    if (bat_charge_active() != 0u) {
+        /* 充电指示接管灯光；取消未完成的低电闪灯，不能随后强制休眠。 */
+        if ((s_low_bat_flags & LOW_BAT_FLAG_KBD_HELD) != 0u) {
+            s_low_bat_flags &= (uint8_t)~LOW_BAT_FLAG_KBD_HELD;
+            hid_kbd_send_release_current();
+        }
+        s_low_bat_left = 0u;
+        task_keyscan_blue_led(false);
+        task_keyscan_red_led(false);
         return;
     }
     if ((uint32_t)(now_ms - s_low_bat_blink_ms) >= LOW_BAT_BLINK_HALF_MS) {
@@ -395,9 +422,14 @@ static void low_bat_blink_poll(uint32_t now_ms)
  *         被强制发电视码，机顶盒控不了且亮蓝灯）。
  *         用户按过切换键（CTRL_FLAG_USER_SET）后不再适用：他明确要控机顶盒，
  *         机顶盒侧走编译期默认键值仍然可用，不能因为没下载 irstb 就永久静默。
+ *         仅控制目标 1（电视机和机顶盒）允许本临时改道；目标 2/3 锁定机顶盒、
+ *         目标 4 锁定电视机，按目标矩阵路由，不能被电视键值下载劫持（2026-12-26）。
  */
 static bool keys_are_tv_only(void)
 {
+    if (ctrl_target_get() != CTRL_TARGET_TV_STB) {
+        return false;
+    }
     if ((s_ctrl_flags & (CTRL_FLAG_USER_SET | CTRL_FLAG_TV_DL_TVONLY))
         != CTRL_FLAG_TV_DL_TVONLY) {
         return false;
@@ -407,9 +439,16 @@ static bool keys_are_tv_only(void)
         && !ir_dl_file_available(false);
 }
 
-/** @brief APP 本次上电刚提交完 irtv（纯电视键值下载）：临时改走电视红外 */
+/** @brief APP 本次上电刚提交完 irtv（纯电视键值下载）：仅目标 1 临时改走电视红外 */
 void task_keyscan_note_irtv_download(void)
 {
+    uint8_t target = ctrl_target_get();
+
+    if (target != CTRL_TARGET_TV_STB) {
+        co_printf("[CTRL] irtv downloaded, target=%u keeps locked routing\r\n",
+                  (unsigned)target);
+        return;
+    }
     s_ctrl_flags |= CTRL_FLAG_TV_DL_TVONLY;
     co_printf("[CTRL] irtv downloaded, route TV until switch/reboot\r\n");
 }
@@ -540,7 +579,11 @@ static void task_keyscan_hid_flush_deferred(void)
 {
     unsigned budget = 4u;
     if (cat1_modem_is_busy()) return;
-    if (ble_gap_get_peer() == NULL) { hid_defer_clear(); return; }
+    /* 下载红外帧持有 524B 波形缓冲，发送期间做 GATT 通知的 520B 堆探针会返回
+     * GATT_RES_INSUFFICIENT_RESOURCES(17)。K23 电视模式先发电视红外再发机顶盒
+     * HID，必须等红外帧结束并释放波形后再发 HID。 */
+    if (ir_tx_pending()) return;
+    if (!stb_ble_link_active()) { hid_defer_clear(); return; }
     if (s_hid_reset_pending) {
         hid_kbd_send_release_current();
         hid_kbd_send_consumer_release_current();
@@ -558,16 +601,16 @@ static void task_keyscan_hid_flush_deferred(void)
 
 static void task_keyscan_hid_send_press(uint16_t key_id)
 {
-    if (key_id == TASK_KEYSCAN_TV_POWER || !key_id || ble_gap_get_peer() == NULL) return;
+    if (key_id == TASK_KEYSCAN_TV_POWER || !key_id || !stb_ble_link_active()) return;
     if (key_id == TASK_KEYSCAN_STB_POWER) key_id = TASK_KEYSCAN_TV_POWER;
-    if (cat1_modem_is_busy() || s_hid_count || s_hid_reset_pending)
+    if (cat1_modem_is_busy() || ir_tx_pending() || s_hid_count || s_hid_reset_pending)
         hid_defer_push((uint16_t)(HID_DEFER_PRESS | key_id));
     else hid_kbd_send_key_id_current(key_id);
 }
 
 static void task_keyscan_hid_send_release(uint8_t is_consumer)
 {
-    if (key_active == TASK_KEYSCAN_TV_POWER || ble_gap_get_peer() == NULL) return;
+    if (key_active == TASK_KEYSCAN_TV_POWER || !stb_ble_link_active()) return;
     if (!s_hid_key_sent) return;
     if (cat1_modem_is_busy() || s_hid_count || s_hid_reset_pending)
         hid_defer_push(is_consumer ? HID_DEFER_CONSUMER_RELEASE : 0u);
@@ -893,7 +936,7 @@ static void task_keyscan_rc_notify(uint8_t action)
 
     /* BLE 断开即红外模式：所有普通按键（含歌华RC6未定义/未学习键）都主动上报
      * Tag0x10，与红外是否真正发出无关；BLE 连接时不直报，避免与机顶盒重复。 */
-    ir_routed = (ble_gap_get_peer() == NULL) ? 1u : 0u;
+    ir_routed = stb_ble_link_active() ? 0u : 1u;
 
 	if (key_active == TASK_KEYSCAN_VOICE) {
 		key_type = 0x03u;
@@ -1003,9 +1046,12 @@ static void task_keyscan_process_core(void)
 	bool was_learning = s_ir_learn_mode != IR_LEARN_MODE_OFF;
 	ir_learn_mode_process(now_ms, key_id, hw_snapshot);
 
-	// ====== 任一组合键或学习模式活跃时，跳过正常按键处理 ======
+	// ====== 组合键/学习模式活跃，或键值下载传输占用期间，跳过正常按键处理 ======
+    /* UPG 会话期间普通按键整段忽略：不能走 ir_dl_available 读 Flash、Tag10 上报或 HID 路由，
+     * 否则会与 Flash 写/低时延 BLE 连接争用，实测下载中按键可触发链路 0x28 断开。
+     * 组合键处理在该判断之前，仍可按既有规则先收尾会话再配对/解配。 */
     if (factory_rst_state != FACTORY_RST_IDLE || !combo_key_is_idle()
-        || s_ir_learn_mode != IR_LEARN_MODE_OFF || was_learning)
+        || s_ir_learn_mode != IR_LEARN_MODE_OFF || was_learning || upg_session_busy())
     {
         ir_tx_release();
         s_ir_key_routed = false;
@@ -1108,26 +1154,33 @@ static void task_keyscan_process_core(void)
                     /* 双控路由（GY/T 407-2024 表 B.1 控制对象 + 脚注 c/d）：
                      *   电视电源  : 固定电视机（IR-only）
                      *   机顶盒电源: 固定机顶盒（HID；断连时走红外下载层）
-                     *   直播业务  : 只切机顶盒并发送，不动电视（用户确认取消补发电视指令）
-                     *   电视机业务: 切电视并只发电视（IR-only，不发 HID）
+                     *   直播业务  : 符合表 B.1 脚注 c：电视模式（含仅下 irtv 的 tv_only）下先向电视发一帧，
+                     *               再切机顶盒并向机顶盒发送；已在机顶盒模式则直接发机顶盒
+                     *               （仅电视目标保持静默）
+                     *   电视机业务: 切电视并只发电视（IR-only，不发 HID，脚注 d）
                      *   频道±/回看: 控制对象=机顶盒，仅机顶盒模式下生效；电视模式完全不发
                      *   语音      : BLE-only，不发红外
                      *   其余普通键: 跟随模式；电视模式只发红外且不发 HID（电视机无蓝牙）
-                     *   tv_only   : 本次上电刚下载了纯电视机键值（无 blestb/irstb）时，
+                     *   tv_only   : 目标 1 且本次上电刚下载了纯电视机键值（无 blestb/irstb）时，
                      *               即使仍在机顶盒模式也改走电视机红外，见 keys_are_tv_only()；
-                     *               用户按过切换键或重启后该规则失效（s_ctrl_flags）
+                     *               用户按过切换键或重启后该规则失效（s_ctrl_flags）；
+                     *               目标 2/3/4 锁定对象，不启用 tv_only
                      *   target    : APP 下发的控制目标，锁定/静默规则见 s_ctrl_target 注释 */
                     if (key_active == TASK_KEYSCAN_LIVE) {
                         if (stb_muted) {
-                            /* 仅电视机：直播业务键静默 */
+                            /* 仅电视机：锁定电视，不切机顶盒 */
                         } else {
-                            /* 只切机顶盒并发送，不再给电视补发指令（用户确认取消） */
+                            /* 表 B.1 脚注 c：电视模式（tv_only 也视为正在控电视，优先使用下载的 irtv）
+                             * 下先向电视机发送指令，再进入机顶盒模式并向机顶盒发送。 */
+                            if (mode == CONTROL_MODE_TV || tv_only) {
+                                s_ir_key_routed = ir_send_key_tv((uint8_t)key_active) || s_ir_key_routed;
+                            }
                             if (!biz_muted) {
                                 s_control_mode = CONTROL_MODE_STB;
                                 s_ctrl_flags |= CTRL_FLAG_USER_SET;
                                 co_printf("[CTRL] live -> mode STB\r\n");
                             }
-                            if (ble_gap_get_peer() != NULL) {
+                            if (stb_ble_link_active()) {
                                 task_keyscan_hid_send_press(key_active);
                                 s_hid_key_sent = true;
                             } else {
@@ -1145,7 +1198,7 @@ static void task_keyscan_process_core(void)
                         /* 语音控制对象=当前活跃设备。电视模式下电视机没有蓝牙链路，
                          * 无处可发，按"不发"处理（与频道±/回看同口径）。 */
                         if (mode == CONTROL_MODE_STB && !stb_muted && !tv_only &&
-                            ble_gap_get_peer() != NULL) {
+                            stb_ble_link_active()) {
                             task_keyscan_hid_send_press(key_active);
                             s_hid_key_sent = true;
                         }
@@ -1153,7 +1206,7 @@ static void task_keyscan_process_core(void)
                         /* 机顶盒电源：固定机顶盒，不随模式（表 B.1 序号1「分立电源键」） */
                         if (stb_muted) {
                             /* 仅电视机：机顶盒电源键静默 */
-                        } else if (ble_gap_get_peer() != NULL) {
+                        } else if (stb_ble_link_active()) {
                             task_keyscan_hid_send_press(key_active);
                             s_hid_key_sent = true;
                         } else {
@@ -1167,7 +1220,7 @@ static void task_keyscan_process_core(void)
                          * 看电视时悄悄改掉后台机顶盒的频道，切回机顶盒时状态已变。
                          * 仅电视机目标下改为发电视码。 */
                         if (mode == CONTROL_MODE_STB && !stb_muted && !tv_only) {
-                            if (ble_gap_get_peer() != NULL) {
+                            if (stb_ble_link_active()) {
                                 task_keyscan_hid_send_press(key_active);
                                 s_hid_key_sent = true;
                             } else {
@@ -1177,7 +1230,7 @@ static void task_keyscan_process_core(void)
                             s_ir_key_routed = ir_send_key_tv((uint8_t)key_active);
                         }
                     } else if (mode == CONTROL_MODE_STB && !stb_muted && !tv_only) {
-                        if (ble_gap_get_peer() != NULL) {
+                        if (stb_ble_link_active()) {
                             task_keyscan_hid_send_press(key_active);
                             s_hid_key_sent = true;
                         } else {
@@ -1192,8 +1245,8 @@ static void task_keyscan_process_core(void)
 
 				if (key_active != TASK_KEYSCAN_VOICE) {
 					task_keyscan_rc_notify(0x01u);
-				} else if (ble_gap_get_peer() == NULL) {
-					/* BLE 断开：语音键短按也上报按键采集（键值13按下） */
+				} else if (!stb_ble_link_active()) {
+					/* BLE 未连机顶盒（含 APP 只连接模式）：语音键短按也上报按键采集（键值13按下） */
 					rc_key_input_report_tag10(TASK_KEYSCAN_VOICE, 0x01u);
 				}
 			}
@@ -1281,7 +1334,7 @@ static void task_keyscan_process_core(void)
 					 * 语音无处可发，与频道±一致按"不发"处理，也不启动采集。 */
 					if (udp_ota_session_busy() == 0u && !voice_pressed && !s_ir_key_routed &&
                         ctrl_effective_mode() == CONTROL_MODE_STB &&
-                        ble_gap_get_peer() != NULL) {
+					    stb_ble_link_active()) {
 						voice_pressed = true;
 						(void)voice_ctrl_post_start();
 						voice_rc_notify_defer(0x01u);
@@ -1320,8 +1373,8 @@ static void task_keyscan_process_core(void)
 						(void)voice_ctrl_post_stop();
 						voice_rc_notify_defer(0x00u);
 						co_printf("[VOICE] K16 stop requested\r\n\r\n");
-					} else if (ble_gap_get_peer() == NULL) {
-						/* BLE 断开：语音键短按释放也上报（键值14） */
+					} else if (!stb_ble_link_active()) {
+						/* BLE 未连机顶盒（含 APP 只连接模式）：语音键短按释放也上报（键值14） */
 						rc_key_input_report_tag10(TASK_KEYSCAN_VOICE, 0x00u);
 					}
 				} else {
@@ -1374,6 +1427,6 @@ void task_keyscan_process(void)
     if (s_menu_blue_phase >= 7u) {
         s_menu_blue_active = false;
         if (key_state == KEY_STATE_PRESSED && key_active != TASK_KEYSCAN_TV_POWER &&
-            ble_gap_get_peer() != NULL) task_keyscan_blue_led(true); else task_keyscan_blue_led(false);
+            stb_ble_link_active()) task_keyscan_blue_led(true); else task_keyscan_blue_led(false);
     } else if ((s_menu_blue_phase & 1u) != 0u) task_keyscan_blue_led(true); else task_keyscan_blue_led(false);
 }

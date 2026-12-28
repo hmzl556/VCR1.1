@@ -1,28 +1,32 @@
 /**
  * @file    combo_key.c
  * @brief   组合键管理器实现
- * @note    STB pairing: volume- + STB business (K7+K23); unpairing: back + STB business (K19+K23).
+ * @note    STB pairing: volume- + STB business / watch TV (K7+K23), unchanged;
+ *          STB unpairing: back + STB business (K19+K23), unchanged.
+ *          APP key download connect-only: volume- + back (K7+K19).
  *          Volume+ & HOME switches STB user code, Volume+ & MENU switches TV user code.
  *          Trigger once until release, with slow-2 / fast-3 LED feedback.
  *          Factory reset and learning are mutually exclusive in task_keyscan.
- *          4G OTA 升级期间四组组合键都不执行；键值下载会话（upg_session）期间配对/解配
- *          照常执行（先收尾会话再清绑定断连），只拦用户码切换。
- *          已连接且已绑定时按配对组合键保持原配对（不断连、不清绑定，蓝灯慢闪两下）：
- *          机顶盒不接收红外配对码、也不会因断连清自己的配对信息，清绑定只会单方面
- *          把可用配对毁掉；要换机顶盒先按解配组合键（K19+K23）。
+ *          APP connect-only 不清绑定、不发红外配对码：保持原 STB 绑定，若当前连着机顶盒
+ *          只断链把链路让给手机；可发现广播蓝灯闪烁，手机连接后不进行 SMP 配对/绑定，
+ *          手机断开后按原绑定恢复机顶盒回连（详见 ble_gap.c）。APP 模式仅用于键值下载，
+ *          不替代 STB 正常配对组合键。
+ *          4G OTA 升级期间组合键都不执行；键值下载会话（upg_session）期间 STB 配对/解配
+ *          与 APP 连接照常执行：除“已连接+已绑定 STB 时再按配对保持原配对且不收尾”外，
+ *          先收尾会话再动作；只拦用户码切换。
  */
 
 #include "combo_key.h"
 #include "app_keyscan.h"      /* keyscan_is_key_pressed, KEYSCAN_INFO_CHECK, KEY_NUM */
 #include "task_keyscan.h"     /* TASK_KEYSCAN_* 语义别名（禁止直接用 KEYxx 数字） */
-#include "ble_gap.h"          /* ble_gap_get_peer, ble_gap_clear_bonding_info */
+#include "ble_gap.h"          /* ble_gap_app_connect_begin/active, ble_gap_get_peer, ble_gap_clear_bonding_info, ble_gap_pairing_led_ok */
 #include "ble_adv.h"          /* ble_adv_start_pairing */
 #include "pm_state.h"         /* pm_state_transition, PM_STATE_PAIRING, PM_STATE_SLEEP */
 #include "udp_ota.h"
 #include "upg_session.h"      /* upg_session_busy/end — 键值下载会话期间只拦用户码切换 */
 #include "userhard.h"         /* SETLED1, CLRLED1 */
 #include "co_printf.h"
-#include "ir_key_map.h"       /* ir_send_pair_code, ir_user_switch_stb/tv */
+#include "ir_key_map.h"       /* ir_user_switch_stb/tv, ir_send_pair_code_target */
 
 /*===========================================================================
  * 一、类型定义
@@ -38,7 +42,8 @@ typedef enum {
 
 /** @brief 组合键动作类型 */
 typedef enum {
-    COMBO_ACT_PAIR = 0,  /* STB Bluetooth pairing + Gehua RC6 request */
+    COMBO_ACT_PAIR = 0,  /* STB 正常配对：清绑定并发红外配对码/保持已连接原配对 */
+    COMBO_ACT_APP_CONNECT, /* 手机 APP 键值下载：只连接不配对，不清 STB 绑定 */
     COMBO_ACT_UNPAIR,    /* Clear STB bond + wait for disconnect */
     COMBO_ACT_USER_STB,  /* GY/T 407 §6.1.3 音量+ & 主页 -> 切机顶盒用户码 0x3A/0x3C */
     COMBO_ACT_USER_TV,   /* GY/T 407 §6.1.3 音量+ & 菜单 -> 切电视机用户码 0x51/0x53 */
@@ -47,11 +52,13 @@ typedef enum {
 typedef struct {
     uint32_t       state_ts_ms;   /* 进入当前状态的时间戳            */
     uint32_t       release_ts_ms; /* 首次读到组合键不完整的时刻；TRIGGERED 态复用为 LED 闪烁时间戳 */
-    uint8_t        key1;          /* 按键编号 1                      */
-    uint8_t        key2;          /* 按键编号 2                      */
-    uint8_t        action;        /* combo_action_t                  */
-    uint8_t        state;         /* combo_state_t                   */
-    uint8_t        flags;         /* bit0 release_pending, bit1 led_on */
+    /* 5 组组合键必须控制在 60 B 内（RW_IRAM1 无余量）：把 5 个 8 位字段压进一个
+     * 32 位字，每组 12 B（原 4 组×16 B=64 B）。字段取值范围/语义不变。 */
+    uint32_t       key1:8;        /* 按键编号 1                      */
+    uint32_t       key2:8;        /* 按键编号 2                      */
+    uint32_t       action:4;      /* combo_action_t                  */
+    uint32_t       state:4;       /* combo_state_t                   */
+    uint32_t       flags:8;       /* bit0 release_pending, bit1 led_on */
 } combo_key_def_t;
 
 /* flags 位分配（不新增结构体成员，避免 RAM 增长）：
@@ -75,11 +82,12 @@ typedef struct {
  *===========================================================================*/
 
 /* 组合键注册表（编译时确定，不动态分配） */
-#define COMBO_IDX_PAIR_STB   0   /* 音量- K7  + 机顶盒业务 K23 */
-#define COMBO_IDX_UNPAIR_STB 1   /* 返回 K19  + 机顶盒业务 K23 */
-#define COMBO_IDX_USER_STB   2   /* 音量+ K10 + 主页 K13 → 切机顶盒用户码 */
-#define COMBO_IDX_USER_TV    3   /* 音量+ K10 + 菜单 K18 → 切电视机用户码 */
-#define COMBO_COUNT         4
+#define COMBO_IDX_PAIR_STB    0  /* 音量- K7  + 看电视/机顶盒业务 K23 → STB 正常配对 */
+#define COMBO_IDX_UNPAIR_STB  1  /* 返回 K19  + 机顶盒业务 K23 → STB 解配 */
+#define COMBO_IDX_USER_STB    2  /* 音量+ K10 + 主页 K13 → 切机顶盒用户码 */
+#define COMBO_IDX_USER_TV     3  /* 音量+ K10 + 菜单 K18 → 切电视机用户码 */
+#define COMBO_IDX_APP_CONNECT 4  /* 音量- K7  + 返回 K19 → 手机 APP 键值下载只连接模式 */
+#define COMBO_COUNT           5
 
 /* Automatic KEYSCAN uses 32ms scan interval plus 10ms debounce.
  * Do not treat one incomplete snapshot as an actual release. */
@@ -119,16 +127,16 @@ static void combo_register(uint8_t idx, uint8_t key1, uint8_t key2, combo_action
 
 void combo_key_init(void)
 {
-    /* One BLE target: these pairs replace the previous TV actions and
-     * the left-key aliases. No user-code switching combo is registered. */
-    /* 机顶盒配对/解配都用「机顶盒业务」键（绿键，丝印 K23）作为组合伙伴。
-     * 注意：旧板（v1.2）上 音量− + 机顶盒业务 共用 PA1，实测 raw 全零；
-     * 新板 v1.3 矩阵里 K7=PA0-PA6、K23=PA1-PB9 不共线，可识别。 */
+    /* STB 正常配对（保持原行为）：音量− + 看电视/机顶盒业务（K7+K23）长按 3s。 */
     combo_register(COMBO_IDX_PAIR_STB,   TASK_KEYSCAN_VOL_DOWN, TASK_KEYSCAN_LIVE, COMBO_ACT_PAIR);
+    /* 机顶盒解配保留：返回 + 机顶盒业务（K19+K23）长按 3s，清绑定并等断连。 */
     combo_register(COMBO_IDX_UNPAIR_STB, TASK_KEYSCAN_BACK,     TASK_KEYSCAN_LIVE, COMBO_ACT_UNPAIR);
     /* 红外用户码切换（GY/T 407-2024 §6.1.3）：长按 3s，切换默认/备用用户码 */
     combo_register(COMBO_IDX_USER_STB,   TASK_KEYSCAN_VOL_UP, TASK_KEYSCAN_HOME, COMBO_ACT_USER_STB);
     combo_register(COMBO_IDX_USER_TV,    TASK_KEYSCAN_VOL_UP, TASK_KEYSCAN_MENU, COMBO_ACT_USER_TV);
+    /* 只有 APP 键值下载使用：音量− + 返回（K7+K19）长按 3s，只连接不配对；
+     * 不替代上面的 STB 正常配对组合键。 */
+    combo_register(COMBO_IDX_APP_CONNECT, TASK_KEYSCAN_VOL_DOWN, TASK_KEYSCAN_BACK, COMBO_ACT_APP_CONNECT);
 }
 
 bool combo_key_is_idle(void)
@@ -156,14 +164,18 @@ bool combo_key_unpair_in_progress(void)
  * @note   机顶盒不接收红外配对码，也不会因断连清自己的配对信息。此时若照旧清绑定，
  *         遥控器无密钥、机顶盒持旧密钥，主机用旧绑定回连后加密/HID 不成立
  *         （现场：灯闪几下、按键蓝灯、机顶盒无反应）。已连接时保持原配对不动。
+ *         原判断隐含“当前连接对端即已绑定 STB”；新增 APP 只连接模式后，手机连接
+ *         期间旧 STB 绑定仍在，需用 ble_gap_app_connect_active() 排除，避免把手机
+ *         链路误判为已绑定机顶盒。
  */
 static bool combo_pair_keep_linked(void)
 {
+    if (ble_gap_app_connect_active()) return false;
     return ble_gap_get_peer() != NULL && peer_bonded_count() > 0u;
 }
 
 /**
- * @brief  机顶盒清绑定、配对广播并发 RC6 0xAD
+ * @brief  机顶盒清绑定、配对广播并发标准红外配对码 0x7D
  */
 static void combo_do_pair(combo_key_def_t *c)
 {
@@ -175,6 +187,8 @@ static void combo_do_pair(combo_key_def_t *c)
         c->state = COMBO_WAIT_RELEASE;
         return;
     }
+
+    bool had_peer = (ble_gap_get_peer() != NULL);
 
     co_printf("[COMBO] K%u+K%u pair triggered\r\n",
               (unsigned)c->key1, (unsigned)c->key2);
@@ -189,11 +203,42 @@ static void combo_do_pair(combo_key_def_t *c)
      * 靠标志边沿检测不到「再次配对」，必须显式把指示灯状态机复位。 */
     ble_gap_pairing_led_restart();
     pm_state_transition(PM_STATE_PAIRING);
-    ble_adv_start_pairing();
+    /* 旧链路是异步断开的；等 disconnect pending 收尾后再开配对广播，
+     * 否则旧链接尚未释放就有第二个对端连入，出现双连接竞态后对端各自断开。 */
+    if (!had_peer) {
+        ble_adv_start_pairing();
+    }
 
-    /* Start the timed RC6 envelope only AFTER the synchronous bonding Flash
+    /* Start the timed IR envelope only AFTER the synchronous bonding Flash
      * write: that operation masks interrupts and would corrupt a live frame. */
     ir_send_pair_code_target(false);
+
+    /* LED2 闪烁由 ble_gap_led_indicate() 自动处理 */
+    c->state = COMBO_WAIT_RELEASE;
+}
+
+/**
+ * @brief  触发手机 APP 键值下载的“只连接不配对”模式
+ * @note   不清除、不覆盖已有 STB 绑定，也不发红外配对请求；若当前与机顶盒连着，
+ *         由 ble_gap_app_connect_begin() 只断开当前链路把链路让给手机。
+ *         可发现广播期间蓝灯快闪，手机连接后慢闪两下；手机连接期间拒绝 SMP 配对/绑定。
+ */
+static void combo_do_app_connect(combo_key_def_t *c)
+{
+    bool had_peer = (ble_gap_get_peer() != NULL);
+
+    co_printf("[COMBO] K%u+K%u APP connect-only triggered\r\n",
+              (unsigned)c->key1, (unsigned)c->key2);
+
+    ble_gap_app_connect_begin();
+    ble_gap_pairing_led_restart();
+    pm_state_transition(PM_STATE_PAIRING);
+    /* 已有 STB 链路时只发起异步断链，等 ble_gap_process_disconnect_pending() 收尾后
+     * 由 ble_adv_start_by_bonding() 按 g_pairing_active 启动可发现广播；若此时立即
+     * le_adv_enable，旧连接尚未释放，广播命令可能失败且 s_adv_mode 已置 1 不再重试。 */
+    if (!had_peer) {
+        ble_adv_start_pairing();
+    }
 
     /* LED2 闪烁由 ble_gap_led_indicate() 自动处理 */
     c->state = COMBO_WAIT_RELEASE;
@@ -299,17 +344,15 @@ void combo_key_process(uint32_t now_ms, const uint32_t hw_snapshot[5])
                     c->state = COMBO_WAIT_RELEASE;
                     break;
                 }
-                /* 键值下载会话期间：配对/解配照常执行（两者都会立即断连；已连接时的
-                 * 配对是保持现状的例外），只拦住不改连接的 RAM 用户码切换 */
+                /* 键值下载会话期间：STB 配对/解配与 APP 连接照常执行（先收尾会话再动作），
+                 * 只拦住不改连接的 RAM 用户码切换；已连接+已绑定 STB 的配对保持原配对例外，
+                 * 不断连也不收尾会话。 */
                 if (upg_session_busy() &&
                     (c->action == COMBO_ACT_USER_STB || c->action == COMBO_ACT_USER_TV)) {
                     co_printf("[COMBO] ignored: session busy\r\n");
                     c->state = COMBO_WAIT_RELEASE;
                     break;
                 }
-                /* 配对/解配都要立刻断连，下载会话先在这里收尾：否则清绑定后的
-                 * RC6 配对码（ir_key_map）和 PM 状态切换都会被 upg_session_busy() 挡住。
-                 * 已连接+已绑定的配对组合键不断连、不动配对，不必收尾会话。 */
                 if (upg_session_busy() &&
                     !(c->action == COMBO_ACT_PAIR && combo_pair_keep_linked())) {
                     upg_session_end();
@@ -318,6 +361,9 @@ void combo_key_process(uint32_t now_ms, const uint32_t hw_snapshot[5])
                 switch (c->action) {
                 case COMBO_ACT_PAIR:
                     combo_do_pair(c);
+                    break;
+                case COMBO_ACT_APP_CONNECT:
+                    combo_do_app_connect(c);
                     break;
                 case COMBO_ACT_UNPAIR:
                     combo_do_unpair(c, now_ms);

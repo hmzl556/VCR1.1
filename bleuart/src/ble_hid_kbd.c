@@ -495,6 +495,10 @@ bool hid_kbd_can_send_current(void)
     // 当前实现仅检查是否已连接。后续可叠加 CCCD 订阅检查等策略。
     peer_t peer = ble_gap_get_peer();
     static uint16_t warn_throttle = 0;
+    /* APP 只连接模式的对端是手机，不能按键值/HID 路径把按键发到手机。 */
+    if (ble_gap_app_connect_active()) {
+        return false;
+    }
     if (peer == NULL) {
         if (++warn_throttle >= 200) { // 约 2s 打一次提示（主循环 10ms）
             warn_throttle = 0;
@@ -632,6 +636,10 @@ void hid_kbd_send_test_key_current(void)
  */
 static void hid_kbd_ensure_cccd(void)
 {
+    /* APP 只连接模式不向手机强制打开 HID CCCD，避免按键/重试产生多余 GATT 操作。 */
+    if (ble_gap_app_connect_active()) {
+        return;
+    }
     if (!hid_kbd_is_any_cccd_enabled()) {
         peer_t peer = ble_gap_get_peer();
         if (peer != NULL) {
@@ -796,21 +804,23 @@ bool hid_kbd_map_key_to_usage(uint16_t key_id, uint16_t *usage_id, bool *is_cons
 
     /* 编译期回退表：仅在未下载 blestb（或文件中该条 usage 为 0）时使用。
      *
-     * 重要：这张表是**歌华私有 HID 映射**，多数条目与 GY/T 407 表 B.1 的 Usage 不一致，
-     * 是照真实歌华机顶盒实现对出来的，不要按规范"顺手纠正"：
-     *   机顶盒电源 K2  = 0x0C （表 B.1 为 0x66）—— 2026-11-28 实测可开关机
-     *   电视机业务 K12 = 0x55 （表 B.1 为 0x4A）—— 歌华私有，避免与"主页"同码
-     *   回看     K11 = 0x41 （表 B.1 为 0x91）—— 歌华私有
+     * 重要：这张表原本是**歌华私有 HID 映射**，是照真实歌华机顶盒实现对出来的。
+     * 2026-12-27 按用户要求，回看 K11 由旧歌华私有 0x41 改为 GY/T 407 表 B.1 规范值 0x91；
+     * 其余条目仍保持之前固件的回退值，不要按规范"顺手纠正"：
+     *   机顶盒电源 K2  = 0x0C （表 B.1 为 0x66）—— 2026-11-28 实测可开关机；
+     *                    实际发送前 task_keyscan_hid_send_press() 按电源身份映射到 K1 条目 0x66
+     *   电视机业务 K12 = 0x55 （表 B.1 为 0x4A）—— 歌华私有，避免与"主页"同码；K12 只走电视红外
+     *   回看     K11 = 0x91 —— 2026-12-27 已按表 B.1 规范值修改（旧歌华私有值为 0x41）
      * 歌华这套映射的规律是「usage 值 = 自家命令码」，所以与红外侧 RC6 命令码同值。
      *
      * 机顶盒业务（直播业务）K23 = 0x3D 是个例外：它没有已知的歌华私有值，暂用表 B.1 序号2 的值。
      * 真实 blestb 文件里该条为 page 0x0C / usage 0x00EC；若实测按该键蓝牙无反应，
      * 说明该机型只认文件里的 0x00EC，届时把本条改成
      *   case 23: *usage_id = 0xEC; *is_consumer = true; break;
-     * 其余键的 Usage/Page 与表 B.1 一致，勿改。
+     * 除 K11 外其余键的 Usage/Page 保持旧固件默认，勿改。
      */
     switch (key_id) {
-        /* 下标 == 原理图丝印号 == 逻辑键号（K1..K29）。歌华私有值勿按规范"纠正"。 */
+        /* 下标 == 原理图丝印号 == 逻辑键号（K1..K29）。仅 K11 已按规范改，其余旧默认勿动。 */
         case 1:  *usage_id = 0x66; break; // K1  电视机电源（歌华私有，表 B.1 为 0x66）
         case 2:  *usage_id = 0x0C; break; // K2  机顶盒电源（歌华私有，表 B.1 为 0x66）；实测可开关机
         case 3:  *usage_id = 0x28; break; // K3  确定
@@ -821,7 +831,7 @@ bool hid_kbd_map_key_to_usage(uint16_t key_id, uint16_t *usage_id, bool *is_cons
         case 8:  *usage_id = 0x50; break; // K8  左
         case 9:  *usage_id = 0x4F; break; // K9  右
         case 10: *usage_id = 0xE9; *is_consumer = true; break; // K10 音量+
-        case 11: *usage_id = 0x41; break; // K11 回看（歌华私有，表 B.1 为 0x91，勿改）
+        case 11: *usage_id = 0x91; break; // K11 回看（GY/T 407 表 B.1 规范值；旧歌华私有值为 0x41）
         case 12: *usage_id = 0x55; break; // K12 电视机业务（歌华私有，表 B.1 为 0x4A，勿改）
         case 13: *usage_id = 0x4A; break; // K13 主页
         case 14: *usage_id = 0xE2; *is_consumer = true; break; // K14 静音（表 B.1 序号16）

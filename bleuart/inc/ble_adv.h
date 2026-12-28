@@ -44,6 +44,8 @@ void local_bd_init_from_chip(void);
 // 配对态/回连态广播状态机（仅广播逻辑）
 void ble_adv_start_by_bonding(void);
 void ble_adv_start_pairing(void);
+/* APP 等待手机期间拒绝已绑定 STB 回连：进入广播静默窗口，等定时器再开下一轮 */
+void ble_adv_app_wait_reject(void);
 void ble_adv_start_reconnect(void);
 void ble_adv_start_wakeup(void);   // 唤醒广播（带 STB MAC 地址）
 

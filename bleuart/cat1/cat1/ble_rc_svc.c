@@ -2,6 +2,7 @@
 #include <string.h>
 #include "ble_rc_svc.h"
 #include "ble_gap.h"
+#include "pm_state.h"
 #include "gatt.h"
 #include "co_printf.h"
 #include "log_level.h"
@@ -20,6 +21,37 @@ static rc_conf_t   s_rc_conf;
 static uint8_t     s_rc_conf_valid;   /* 当前绑定的有效 CONF (普通断连保留，清绑定时作废) */
 static uint8_t     s_rc_conf_session; /* 本连接会话内是否已应用有效 CONF (断连清零) */
 static peer_t      s_rc_peer;
+
+/* GY/T 407-2024 表 A.1 通用遥控终端（遥控器侧）会话状态，断连清零。
+ * a076 欠压状态为规范“宜支持”项，本固件不注册，仅保留 a083 延迟解配标志。 */
+#define RC_RT_FLAG_UNPAIR       0x08u   /* a083 写 1 后待主循环执行解配 */
+
+static uint8_t    s_rt_flags;
+
+typedef struct {
+    const uint8_t *data;
+    uint8_t len;
+} rc_rt_ro_info_t;
+
+//表 A.1 基本信息默认值
+static const uint8_t s_rt_a001_value[2] = {0x01u, 0x00u}; /* 通用遥控终端版本 = 1 */
+static const uint8_t s_rt_a002_value[2] = {0x01u, 0x00u}; /* 设备类型 = 1 遥控器 */
+static const uint8_t s_rt_a003_value[16] = {'X','H','K'};
+static const uint8_t s_rt_a004_value[] = {
+    0xE9u, 0x80u, 0x9Au, 0xE7u, 0x94u, 0xA8u, 0xE9u, 0x81u, 0xA5u, 0xE6u, 0x8Eu, 0xA7u, 0xE5u, 0x99u, 0xA8u
+};/* 通用遥控器 */
+static const uint8_t s_rt_a005_default[] = {
+    0xE9u, 0x80u, 0x9Au, 0xE7u, 0x94u, 0xA8u, 0xE9u, 0x81u, 0xA5u, 0xE6u, 0x8Eu, 0xA7u, 0xE5u, 0x99u, 0xA8u
+};/* 通用遥控器 */
+
+static const rc_rt_ro_info_t s_rt_info_a001 = {s_rt_a001_value, sizeof(s_rt_a001_value)};
+static const rc_rt_ro_info_t s_rt_info_a002 = {s_rt_a002_value, sizeof(s_rt_a002_value)};
+static const rc_rt_ro_info_t s_rt_info_a003 = {s_rt_a003_value, sizeof(s_rt_a003_value)};
+static const rc_rt_ro_info_t s_rt_info_a004 = {s_rt_a004_value, (uint8_t)sizeof(s_rt_a004_value)};
+static const rc_rt_ro_info_t s_rt_info_a006 = {(const uint8_t *)RC_READ_VAL_DEVICE_SW_VERSION,
+                                               (uint8_t)(sizeof(RC_READ_VAL_DEVICE_SW_VERSION) - 1u)};
+static const rc_rt_ro_info_t s_rt_info_a007 = {(const uint8_t *)RC_READ_VAL_DEVICE_HW_VERSION,
+                                               (uint8_t)(sizeof(RC_READ_VAL_DEVICE_HW_VERSION) - 1u)};
 
 /**
  * @brief  从大端字节流读取 Uint16
@@ -211,16 +243,23 @@ static int rc_conf_apply(const uint8_t *val, uint16_t len, peer_t peer)
     s_rc_conf.sleep_delay_sec = rc_be16(val + 10);
     s_rc_conf.max_packet_size = 128u;
     s_rc_peer = peer;
-
-    rc_trans_session_reset();
+    s_rc_conf_valid = 1u;
+    s_rc_conf_session = 1u;
     rc_cat1_get_cloud_policy(s_rc_status.cloud_policy);
 
+    /* 回连时 STB 可能先发 RC-TRANS，再在 CAT1 上电等待期间发 RC-CONF：
+     * 此时 RC-TRANS 已组装并置 BUSY，不能清汇编缓冲或把状态降回 READY，
+     * 否则后续 UDP 入队找不到汇编数据，udp_done 也会因状态非 BUSY 被丢弃。 */
+    if (s_rc_status.state == RC_STATE_BUSY) {
+        co_printf("\r\n[RC   ] CONF updated while BUSY, keep pending upload\r\n\r\n");
+        return 0;
+    }
+
+    rc_trans_session_reset();
     s_rc_status.state = RC_STATE_READY;
     s_rc_status.result = RC_RESULT_OK;
     s_rc_status.retry_count = 0u;
     s_rc_status.reserved1 = 0u;
-    s_rc_conf_valid = 1u;
-    s_rc_conf_session = 1u;
 
     memcpy(&st, &s_rc_status, sizeof(st));
     ble_rc_svc_status_notify(peer, &st);
@@ -356,6 +395,105 @@ static void rc_key_notify_cbk(gatt_event_t event, void *context, void *param)
     }
 }
 
+/* ---------- GY/T 407-2024 表 A.1 通用遥控终端（遥控器侧）特征 ---------- */
+
+static void rc_rt_uuid_a0xx(uuid_t *u, uint8_t suffix)
+{
+    static const uint8_t base[16] = {
+        0x00, 0xa0, 0x46, 0x3f, 0xc3, 0xeb, 0xe7, 0xe4,
+        0x6f, 0x7e, 0xd3, 0x9a, 0xa4, 0x51, 0xee, 0x19
+    };
+    u->len = UUID_LEN_128;
+    memcpy(u->val.uuid128, base, sizeof(base));
+    u->val.uuid128[0] = suffix;
+}
+
+static gatt_chr_t rc_rt_add_chr(uint8_t suffix, uint16_t props, uint16_t perms,
+                                gatt_cbk_t cbk, void *ctx)
+{
+    uuid_t u;
+    rc_rt_uuid_a0xx(&u, suffix);
+    return gatts_chr_add(s_rc_svc, &u, props, perms, cbk, ctx);
+}
+
+/* 只读基本信息走 gatts_chr_ro_add（GATTS_ChrAdd_Value），避开 SDK GATTS_ChrAdd
+ * 特征声明 UUID 偏移问题；与 ble_diss.c 的规避方式一致。 */
+static gatt_chr_t rc_rt_add_ro_chr(uint8_t suffix, gatt_cbk_t cbk, void *ctx,
+                                   const uint8_t *val, uint8_t len)
+{
+    uuid_t u;
+    rc_rt_uuid_a0xx(&u, suffix);
+    return gatts_chr_ro_add(s_rc_svc, &u, GATT_CHR_PROP_READ, ATT_PERM_READ,
+                            cbk, ctx, (uint8_t *)val, len);
+}
+
+static void rc_rt_info_cbk(gatt_event_t event, void *context, void *param)
+{
+    if (event == GATTS_EV_CHR_VALUE_READ_REQ) {
+        gatt_chr_val_read_req_t *in = (gatt_chr_val_read_req_t *)param;
+        const rc_rt_ro_info_t *info = (const rc_rt_ro_info_t *)context;
+        if (in != NULL && info != NULL && info->data != NULL) {
+            gatts_chr_val_read_rsp(in->peer, in->chr, GATT_OK,
+                                   (uint8_t *)info->data, info->len);
+        }
+    }
+}
+
+static void rc_rt_devname_cbk(gatt_event_t event, void *context, void *param)
+{
+    (void)context;
+    if (event == GATTS_EV_CHR_VALUE_READ_REQ) {
+        gatt_chr_val_read_req_t *in = (gatt_chr_val_read_req_t *)param;
+        /* a005 按规范为 read；当前返回默认设备名（用户改名入口待 APP/配置协议确定）。 */
+        gatts_chr_val_read_rsp(in->peer, in->chr, GATT_OK,
+                               (uint8_t *)s_rt_a005_default,
+                               (uint16_t)sizeof(s_rt_a005_default));
+    }
+}
+
+static void rc_rt_unpair_cbk(gatt_event_t event, void *context, void *param)
+{
+    gatt_chr_val_write_req_t *in;
+    uint8_t rsp = GATT_OK;
+
+    (void)context;
+    if (event != GATTS_EV_CHR_VALUE_WRITE_REQ && event != GATTS_EV_CHR_VALUE_WRITE) {
+        return;
+    }
+    in = (gatt_chr_val_write_req_t *)param;
+    if (in == NULL) {
+        return;
+    }
+    s_rc_peer = in->peer;
+    pm_activity_notify(PM_ACTIVITY_PEER_DATA);
+    if (in->val == NULL || in->val_len != 1u) {
+        rsp = GATT_RES_INVALID_ATTRIBUTE_VALUE_LENGTH;
+    } else if (in->val[0] != 1u) {
+        rsp = GATT_RES_REQUEST_NOT_SUPPORTED;
+    } else {
+        s_rt_flags |= RC_RT_FLAG_UNPAIR;
+        co_printf("[RT   ] a083 unpair requested\r\n");
+    }
+    if (event == GATTS_EV_CHR_VALUE_WRITE_REQ) {
+        gatts_chr_val_write_rsp(in->peer, in->chr, rsp);
+    }
+}
+
+uint8_t ble_rc_svc_pending_unpair(void)
+{
+    return ((s_rt_flags & RC_RT_FLAG_UNPAIR) != 0u) ? 1u : 0u;
+}
+
+/* 表 A.1 的延迟动作统一在主循环执行：a083 解配（写 Flash 不能在 GATT 回调里做）。 */
+void ble_rc_svc_poll(void)
+{
+    if ((s_rt_flags & RC_RT_FLAG_UNPAIR) != 0u) {
+        s_rt_flags &= (uint8_t)~RC_RT_FLAG_UNPAIR;
+        co_printf("[RT   ] a083 unpair execute\r\n");
+        ble_gap_clear_bonding_info();
+    }
+}
+
 // 获取当前连接对端
 peer_t ble_rc_svc_get_peer(void)
 {
@@ -426,6 +564,14 @@ void ble_rc_svc_key_notify(peer_t peer, uint8_t key_type, uint8_t action, uint16
 {
     uint8_t buf[RC_KEY_NOTIFY_LEN];
 
+    /* APP 只连接模式的对端是手机，不是机顶盒：不能把 RC-KEY-NOTIFY 发给手机。
+     * 之前 ble_rc_svc_get_peer() 会回退到 ble_gap_get_peer()，导致每个按键都向
+     * APP 手机提交一条 GATT 通知（并做 516B 堆探测）；APP 未订阅 RC 通道时
+     * 通知积压会耗尽 8KB 堆，最终触发 malloc fail / Tag10 批量上报失败。 */
+    if (ble_gap_app_connect_active()) {
+        return;
+    }
+
     buf[0] = key_type;
     buf[1] = action;
     buf[2] = (uint8_t)(key_value >> 8);
@@ -482,6 +628,7 @@ void ble_rc_svc_on_disconnect(void)
     s_rc_cccd_subscribed = 0u;
     s_rc_conf_session = 0u;
     s_rc_peer = NULL;
+    s_rt_flags = 0u;
     s_rc_status.state = RC_STATE_IDLE;
     s_rc_status.result = RC_RESULT_NONE;
     s_rc_status.retry_count = 0u;
@@ -543,7 +690,8 @@ void ble_rc_svc_force_cccd_enable(peer_t peer)
 }
 
 /**
- * @brief  注册 RC GATT 服务及五个特征
+ * @brief  注册 RC GATT 服务：5 个私有 RC 特征 + GY/T 407-2024 表 A.1 遥控器侧 8 个特征
+ *         （a076 欠压状态为“宜支持”项，为节省 GATT 常驻堆不注册）
  */
 int ble_rc_svc_init(void)
 {
@@ -554,6 +702,7 @@ int ble_rc_svc_init(void)
     s_rc_status.state = RC_STATE_IDLE;
     s_rc_status.pack_index = RC_PACK_INDEX_NONE;
     s_rc_peer = NULL;
+    s_rt_flags = 0u;
     rc_cat1_get_cloud_policy(s_rc_status.cloud_policy);
     rc_read_build();
 
@@ -631,6 +780,26 @@ int ble_rc_svc_init(void)
     gatts_dsc_ccc_add(s_chr_key_notify,
                       GATT_CHR_PROP_NOTIFY,
                       ATT_PERM_READ | ATT_PERM_WRITE);
+
+    /* GY/T 407-2024 表 A.1：与私有 RC 特征同服务 UUID 下并存，后缀对应 a0xx。 */
+    (void)rc_rt_add_ro_chr(0x01u, rc_rt_info_cbk, (void *)&s_rt_info_a001,
+                           s_rt_info_a001.data, s_rt_info_a001.len); /* 通用遥控终端版本 */
+    (void)rc_rt_add_ro_chr(0x02u, rc_rt_info_cbk, (void *)&s_rt_info_a002,
+                           s_rt_info_a002.data, s_rt_info_a002.len); /* 设备类型 */
+    (void)rc_rt_add_ro_chr(0x03u, rc_rt_info_cbk, (void *)&s_rt_info_a003,
+                           s_rt_info_a003.data, s_rt_info_a003.len); /* 厂商标识 */
+    (void)rc_rt_add_ro_chr(0x04u, rc_rt_info_cbk, (void *)&s_rt_info_a004,
+                           s_rt_info_a004.data, s_rt_info_a004.len); /* 产品名称 */
+    (void)rc_rt_add_ro_chr(0x05u, rc_rt_devname_cbk, NULL,
+                           s_rt_a005_default,
+                           (uint8_t)sizeof(s_rt_a005_default)); /* 设备名称 */
+    (void)rc_rt_add_ro_chr(0x06u, rc_rt_info_cbk, (void *)&s_rt_info_a006,
+                           s_rt_info_a006.data, s_rt_info_a006.len); /* 软件版本号 */
+    (void)rc_rt_add_ro_chr(0x07u, rc_rt_info_cbk, (void *)&s_rt_info_a007,
+                           s_rt_info_a007.data, s_rt_info_a007.len); /* 硬件版本号 */
+
+    (void)rc_rt_add_chr(0x83u, GATT_CHR_PROP_WRITE, ATT_PERM_WRITE,
+                        rc_rt_unpair_cbk, NULL);                  /* 解除配对 */
 
     gatts_svc_start(s_rc_svc);
     return 0;

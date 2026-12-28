@@ -13,14 +13,18 @@ namespace VcrHexMerge
         private const string UiFontFamily = "Microsoft YaHei UI";
         private static readonly Color PassColor = Color.FromArgb(202, 239, 211);
         private static readonly Color FailColor = Color.FromArgb(255, 213, 213);
+        private const string ToolTitle = "VCR固件合并工具";
+        private const string MergeActionText = "合并并生成 HEX + BIN";
 
         private TextBox _bootBox;
         private TextBox _appBox;
         private TextBox _outBox;
+        private TextBox _binBox;
         private TextBox _logBox;
         private Button _bootBrowse;
         private Button _appBrowse;
         private Button _outBrowse;
+        private Button _binBrowse;
         private Button _mergeButton;
         private Button _clearButton;
         private Button _openFolderButton;
@@ -37,8 +41,10 @@ namespace VcrHexMerge
         private bool _busy;
         private bool _bootValid;
         private bool _appValid;
+        private bool _binPathEdited;
         private string _projectRoot;
         private string _lastOutputPath;
+        private string _lastBinOutputPath;
         private string _lastSha;
         private string _appVersion;
 
@@ -49,7 +55,7 @@ namespace VcrHexMerge
 
         private void InitializeComponent()
         {
-            Text = "VCR固件合并工具";
+            Text = ToolTitle + "(" + BuildInfo.Timestamp + ")";
             Size = new Size(1080, 800);
             MinimumSize = new Size(980, 740);
             StartPosition = FormStartPosition.CenterScreen;
@@ -70,7 +76,7 @@ namespace VcrHexMerge
             root.Padding = new Padding(10);
             root.BackColor = Color.White;
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 166F));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 74F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 108F));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 256F));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
@@ -171,25 +177,50 @@ namespace VcrHexMerge
             TableLayoutPanel grid = new TableLayoutPanel();
             grid.Dock = DockStyle.Fill;
             grid.ColumnCount = 3;
-            grid.RowCount = 1;
+            grid.RowCount = 2;
             grid.Padding = new Padding(8, 3, 8, 4);
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126F));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96F));
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
 
             Label label = CreateFieldLabel("合并后的 HEX");
             _outBox = CreatePathBox();
             _outBrowse = CreateSmallButton("另存为…", 92, 30);
             _outBrowse.Dock = DockStyle.Fill;
             _outBrowse.Margin = new Padding(0, 2, 0, 2);
+            Label binLabel = CreateFieldLabel("合并后的 BIN");
+            _binBox = CreatePathBox();
+            _binBrowse = CreateSmallButton("另存为…", 92, 30);
+            _binBrowse.Dock = DockStyle.Fill;
+            _binBrowse.Margin = new Padding(0, 2, 0, 2);
 
             grid.Controls.Add(label, 0, 0);
             grid.Controls.Add(_outBox, 1, 0);
             grid.Controls.Add(_outBrowse, 2, 0);
+            grid.Controls.Add(binLabel, 0, 1);
+            grid.Controls.Add(_binBox, 1, 1);
+            grid.Controls.Add(_binBrowse, 2, 1);
             group.Controls.Add(grid);
 
             _outBrowse.Click += delegate { BrowseOutput(); };
-            _outBox.TextChanged += delegate { UpdateMergeButton(); };
+            _binBrowse.Click += delegate { BrowseBinOutput(); };
+            _outBox.TextChanged += delegate
+            {
+                if (!_updating && !_binPathEdited && _binBox != null)
+                {
+                    _updating = true;
+                    try { _binBox.Text = DeriveBinPath(_outBox.Text); }
+                    finally { _updating = false; }
+                }
+                UpdateMergeButton();
+            };
+            _binBox.TextChanged += delegate
+            {
+                if (!_updating) _binPathEdited = true;
+                UpdateMergeButton();
+            };
             return group;
         }
 
@@ -201,8 +232,8 @@ namespace VcrHexMerge
             panel.BackColor = Color.White;
 
             _mergeButton = new Button();
-            _mergeButton.Text = "合并并生成 HEX";
-            _mergeButton.Size = new Size(180, 34);
+            _mergeButton.Text = MergeActionText;
+            _mergeButton.Size = new Size(210, 34);
             _mergeButton.UseVisualStyleBackColor = true;
             _mergeButton.Click += delegate { MergeNow(); };
 
@@ -247,7 +278,7 @@ namespace VcrHexMerge
             _openFolderButton.Enabled = false;
             _openFolderButton.Click += delegate { OpenOutputFolder(); };
 
-            _copyHashButton = CreateSmallButton("复制 SHA256", 104, 28);
+            _copyHashButton = CreateSmallButton("复制 HEX SHA256", 154, 28);
             _copyHashButton.Margin = new Padding(0, 1, 0, 0);
             _copyHashButton.Enabled = false;
             _copyHashButton.Click += delegate { CopyHash(); };
@@ -284,7 +315,7 @@ namespace VcrHexMerge
             };
 
             _shaLabel = new Label();
-            _shaLabel.Text = "SHA256：—";
+            _shaLabel.Text = "HEX SHA256：—";
             _shaLabel.Dock = DockStyle.Fill;
             _shaLabel.AutoEllipsis = true;
             _shaLabel.TextAlign = ContentAlignment.MiddleLeft;
@@ -409,7 +440,12 @@ namespace VcrHexMerge
 
             if (!string.IsNullOrEmpty(bootPath)) _bootBox.Text = bootPath;
             if (!string.IsNullOrEmpty(appPath)) _appBox.Text = appPath;
-            if (!string.IsNullOrEmpty(outPath)) _outBox.Text = outPath;
+            if (!string.IsNullOrEmpty(outPath))
+            {
+                _outBox.Text = outPath;
+                _binBox.Text = DeriveBinPath(outPath);
+                _binPathEdited = false;
+            }
             _updating = false;
 
             ValidateBootInput();
@@ -417,6 +453,14 @@ namespace VcrHexMerge
             UpdateMergeButton();
             _statusBar.Text = "就绪";
             AppendLog("就绪，请选择 Bootloader 和 APP1 HEX 文件。");
+        }
+
+        private static string DeriveBinPath(string hexPath)
+        {
+            string trimmed = (hexPath ?? string.Empty).Trim();
+            if (trimmed.Length == 0) return string.Empty;
+            try { return Path.ChangeExtension(trimmed, ".bin"); }
+            catch (ArgumentException) { return trimmed + ".bin"; }
         }
 
         private static string FindProjectRoot(string startDirectory)
@@ -496,36 +540,116 @@ namespace VcrHexMerge
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
                     string newPath = dialog.FileName;
-                    _outBox.Text = newPath;
-                    SaveExistingResultAs(newPath);
+                    string newBinPath = DeriveBinPath(newPath);
+                    _updating = true;
+                    try
+                    {
+                        _outBox.Text = newPath;
+                        _binBox.Text = newBinPath;
+                    }
+                    finally { _updating = false; }
+                    _binPathEdited = false;
+                    SaveExistingResultAs(newPath, newBinPath);
                 }
             }
         }
 
-        private void SaveExistingResultAs(string newPath)
+        private void BrowseBinOutput()
+        {
+            using (SaveFileDialog dialog = new SaveFileDialog())
+            {
+                dialog.Title = "选择合并 BIN 的输出位置";
+                dialog.Filter = "二进制镜像 (*.bin)|*.bin";
+                dialog.DefaultExt = "bin";
+                dialog.AddExtension = true;
+                dialog.OverwritePrompt = true;
+                dialog.RestoreDirectory = true;
+
+                string current = _binBox.Text.Trim();
+                if (current.Length > 0)
+                {
+                    try
+                    {
+                        string directory = Path.GetDirectoryName(current);
+                        if (!string.IsNullOrEmpty(directory) && Directory.Exists(directory))
+                            dialog.InitialDirectory = directory;
+                        string fileName = Path.GetFileName(current);
+                        if (!string.IsNullOrEmpty(fileName)) dialog.FileName = fileName;
+                    }
+                    catch
+                    {
+                    }
+                }
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    string newPath = dialog.FileName;
+                    _updating = true;
+                    try { _binBox.Text = newPath; }
+                    finally { _updating = false; }
+                    _binPathEdited = true;
+                    SaveExistingBinAs(newPath);
+                }
+            }
+        }
+
+        private void SaveExistingResultAs(string newHexPath, string newBinPath)
         {
             if (string.IsNullOrEmpty(_lastOutputPath) || !File.Exists(_lastOutputPath))
             {
-                AppendLog("已选择输出位置，请点击「合并并生成 HEX」。");
+                AppendLog("已选择输出位置，请点击「" + MergeActionText + "」。");
                 return;
             }
 
-            string source = Path.GetFullPath(_lastOutputPath);
-            string destination = Path.GetFullPath(newPath);
-            if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
-                return;
-
             try
             {
-                File.Copy(source, destination, true);
-                _lastOutputPath = destination;
+                string hexSource = Path.GetFullPath(_lastOutputPath);
+                string hexDestination = Path.GetFullPath(newHexPath);
+                if (!string.Equals(hexSource, hexDestination, StringComparison.OrdinalIgnoreCase))
+                    File.Copy(hexSource, hexDestination, true);
+                _lastOutputPath = hexDestination;
+                AppendLog("已另存为 HEX：" + hexDestination);
+
+                if (!string.IsNullOrEmpty(_lastBinOutputPath) && File.Exists(_lastBinOutputPath))
+                {
+                    string binSource = Path.GetFullPath(_lastBinOutputPath);
+                    string binDestination = Path.GetFullPath(newBinPath);
+                    if (!string.Equals(binSource, binDestination, StringComparison.OrdinalIgnoreCase))
+                        File.Copy(binSource, binDestination, true);
+                    _lastBinOutputPath = binDestination;
+                    AppendLog("已另存为 BIN：" + binDestination);
+                }
                 _openFolderButton.Enabled = true;
-                _statusBar.Text = "已另存为：" + destination;
-                AppendLog("已另存为：" + destination);
+                _statusBar.Text = "已另存为：" + hexDestination;
             }
             catch (Exception ex)
             {
                 AppendLog("另存为失败：" + ex.Message);
+                _statusBar.Text = "另存为失败：" + ex.Message;
+                MessageBox.Show(this, "另存为失败：\r\n" + ex.Message, Text,
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void SaveExistingBinAs(string newBinPath)
+        {
+            if (string.IsNullOrEmpty(_lastBinOutputPath) || !File.Exists(_lastBinOutputPath))
+            {
+                AppendLog("已选择 BIN 输出位置，请点击「" + MergeActionText + "」。");
+                return;
+            }
+            try
+            {
+                string source = Path.GetFullPath(_lastBinOutputPath);
+                string destination = Path.GetFullPath(newBinPath);
+                if (!string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
+                    File.Copy(source, destination, true);
+                _lastBinOutputPath = destination;
+                _statusBar.Text = "已另存为：" + destination;
+                AppendLog("已另存为 BIN：" + destination);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("BIN 另存为失败：" + ex.Message);
                 _statusBar.Text = "另存为失败：" + ex.Message;
                 MessageBox.Show(this, "另存为失败：\r\n" + ex.Message, Text,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -644,19 +768,21 @@ namespace VcrHexMerge
         {
             if (_mergeButton == null) return;
             bool enabled = !_busy && _bootValid && _appValid
-                && _outBox != null && _outBox.Text.Trim().Length > 0;
+                && _outBox != null && _outBox.Text.Trim().Length > 0
+                && _binBox != null && _binBox.Text.Trim().Length > 0;
             _mergeButton.Enabled = enabled && !_busy;
-            _mergeButton.Text = _busy ? "正在合并…" : "合并并生成 HEX";
+            _mergeButton.Text = _busy ? "正在合并…" : MergeActionText;
         }
 
         private void SetBusy(bool busy)
         {
             _busy = busy;
             _mergeButton.Enabled = false;
-            _mergeButton.Text = busy ? "正在合并…" : "合并并生成 HEX";
+            _mergeButton.Text = busy ? "正在合并…" : MergeActionText;
             _bootBrowse.Enabled = !busy;
             _appBrowse.Enabled = !busy;
             _outBrowse.Enabled = !busy;
+            _binBrowse.Enabled = !busy;
             _clearButton.Enabled = !busy;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
             UpdateMergeButton();
@@ -675,11 +801,18 @@ namespace VcrHexMerge
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+            string binPath = _binBox.Text.Trim();
+            if (binPath.Length == 0)
+            {
+                MessageBox.Show(this, "请先指定合并后 BIN 的输出文件路径。", Text,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
 
             SetBusy(true);
             try
             {
-                MergeResult result = HexMerger.MergeFiles(_bootBox.Text.Trim(), _appBox.Text.Trim(), outputPath);
+                MergeResult result = HexMerger.MergeFiles(_bootBox.Text.Trim(), _appBox.Text.Trim(), outputPath, binPath);
                 ShowSuccess(result);
                 AppendLog("Bootloader HEX 校验通过：" + HexMerger.FormatRange(result.Boot.MinAddress, result.Boot.MaxAddress)
                     + "，" + FormatSize(result.Boot.ByteCount));
@@ -688,8 +821,12 @@ namespace VcrHexMerge
                     + (string.IsNullOrEmpty(_appVersion) ? string.Empty : "，版本 " + _appVersion));
                 AppendLog("地址范围无重叠，合并完成：" + FormatSize(result.MergedDataBytes)
                     + "，" + result.SegmentCount.ToString(CultureInfo.InvariantCulture) + " 个地址段");
-                AppendLog("输出文件：" + result.OutputPath);
-                AppendLog("回读比对通过，SHA256：" + result.Sha256);
+                AppendLog("输出 HEX：" + result.OutputPath);
+                AppendLog("HEX 回读比对通过，SHA256：" + result.Sha256);
+                AppendLog("输出 BIN：" + result.BinOutputPath + "，"
+                    + HexMerger.FormatRange(result.BinStartAddress, result.BinEndAddress)
+                    + "，" + FormatSize((int)result.BinFileLength));
+                AppendLog("BIN 回读比对通过，SHA256：" + result.BinSha256);
             }
             catch (Exception ex)
             {
@@ -708,6 +845,7 @@ namespace VcrHexMerge
         private void ShowSuccess(MergeResult result)
         {
             _lastOutputPath = result.OutputPath;
+            _lastBinOutputPath = result.BinOutputPath;
             _lastSha = result.Sha256;
 
             _resultIndicator.Text = "PASS";
@@ -721,11 +859,11 @@ namespace VcrHexMerge
                 FormatSize(result.App.ByteCount), "PASS");
             AddDetailRow("APP2 / 数据分区", "—", "不包含", "未写入");
 
-            _shaLabel.Text = "SHA256：" + result.Sha256;
+            _shaLabel.Text = "HEX SHA256：" + result.Sha256;
             _shaLabel.ForeColor = SystemColors.ControlText;
             _openFolderButton.Enabled = true;
             _copyHashButton.Enabled = true;
-            _statusBar.Text = "合并成功：" + result.OutputPath;
+            _statusBar.Text = "合并成功（HEX + BIN）：" + result.OutputPath;
         }
 
         private void AddDetailRow(string area, string range, string size, string result)
@@ -740,11 +878,12 @@ namespace VcrHexMerge
         private void ShowFailure(string message)
         {
             _lastOutputPath = null;
+            _lastBinOutputPath = null;
             _lastSha = null;
             _resultIndicator.Text = "FAIL";
             _resultIndicator.Tint = FailColor;
             _detailsList.Items.Clear();
-            _shaLabel.Text = "SHA256：—";
+            _shaLabel.Text = "HEX SHA256：—";
             _shaLabel.ForeColor = SystemColors.GrayText;
             _openFolderButton.Enabled = false;
             _copyHashButton.Enabled = false;
@@ -761,11 +900,12 @@ namespace VcrHexMerge
             ValidateBootInput();
             ValidateAppInput();
             _lastOutputPath = null;
+            _lastBinOutputPath = null;
             _lastSha = null;
             _detailsList.Items.Clear();
             _resultIndicator.Text = "未合并";
             _resultIndicator.Tint = Color.Empty;
-            _shaLabel.Text = "SHA256：—";
+            _shaLabel.Text = "HEX SHA256：—";
             _shaLabel.ForeColor = SystemColors.GrayText;
             _openFolderButton.Enabled = false;
             _copyHashButton.Enabled = false;
@@ -800,7 +940,7 @@ namespace VcrHexMerge
             try
             {
                 Clipboard.SetText(_lastSha);
-                AppendLog("SHA256 已复制到剪贴板。");
+                AppendLog("HEX SHA256 已复制到剪贴板。");
             }
             catch (Exception ex)
             {

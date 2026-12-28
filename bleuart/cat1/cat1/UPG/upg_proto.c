@@ -741,6 +741,8 @@ static void poll_write(void)
      *     落盘成功后立即生效，无需重新连接或重启。 */
     if (s->cfg_has != 0u) {
         uint8_t target = s->cfg_target;
+        bool idle = (s->writing == 0u && s->wr_start == 0u &&
+                     s->wr_abort == 0u && s->reading == 0u);
 
         s->cfg_has = 0u;
         if (upg_ctrl_target_save(target)) {
@@ -748,6 +750,11 @@ static void poll_write(void)
             send_result(UPG_OP_WRITE_CFG, UPG_RES_OK);
         } else {
             send_result(UPG_OP_WRITE_CFG, UPG_RES_NO_DATA);
+        }
+        /* 0x22 控制目标通常是独立管理命令：APP 回完 FA 22 00 后不会补发 0x13。
+         * 无活跃读写时立即收尾，避免 upg_session_busy() 一直挡住 APP 连接期间的按键红外。 */
+        if (idle) {
+            s->wr_abort = UPG_WR_ABORT_CLOSE;
         }
         return;
     }

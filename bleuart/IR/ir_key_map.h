@@ -1,13 +1,16 @@
 /**
  * @file    ir_key_map.h
- * @brief   红外按键路由：歌华RC6机顶盒、NEC电视机及学习值
+ * @brief   红外按键路由：标准 GY/T 407 机顶盒/电视机 NEC、学习值及旧 RC6 兼容
  * @note    物理按键号 == 原理图丝印号 == 逻辑键号（K1..K29），
  *           唯一权威定义在 key_ids.h 的 TASK_KEYSCAN_*，此处不重复列表。
  *          注意：序号 ≠ 键号（例如「上」是 K5、序号 8），旧文档里的
  *          「KEY1..KEY18」是 2026-12-03 键位层重构前的编号，已废弃。
  *
- *          机顶盒默认使用歌华RC6；电视机电源及学习值支持原始波形、歌华RC6及NEC。
- *          学习值优先，歌华未定义键不发送；下方NEC表保留用于兼容查询。
+ *          机顶盒和电视机默认都走 GY/T 407 §6.1 的 NEC 协议：
+ *          机顶盒用户码 0x3A/0x3C，电视用户码 0x51/0x53；
+ *          命令值取表 B.1（含静音 K14=0x9C、回看 K11=0x37）。
+ *          学习值优先，电视电源/电视业务键仅走电视；语音为 BLE-only。
+ *          旧歌华 RC6 仅保留给低电告警和已学习波形。
  */
 #ifndef _IR_KEY_MAP_H_
 #define _IR_KEY_MAP_H_
@@ -33,7 +36,7 @@
 #define IR_DEFAULT_USER_CODE    0x3Au
 
 /*===========================================================================
- * 二、兼容NEC键值表（GY/T 407-2024 表 B.1；不是当前机顶盒路由表）
+ * 二、标准 NEC 键值表（GY/T 407-2024 表 B.1，机顶盒/电视机默认共用）
  *
  *  按丝印号索引（下标即 Kn，0 未用），与 app_keyscan.h 的 keyscan_map 一致。
  *===========================================================================*/
@@ -103,8 +106,8 @@ static inline uint8_t ir_default_user(void)
  *===========================================================================*/
 
 /**
- * @brief  兼容接口：切换旧NEC机顶盒用户码（0x3A ↔ 0x3C）
- * @note   UI组合键已停用；此接口不影响固定歌华RC6系统码0x26。
+ * @brief  切换机顶盒红外用户码（GY/T 407 §6.1.3：0x3A ↔ 0x3C）
+ * @note   对应组合键 音量+ K10 + 主页 K13 长按 3s。
  * @return true = 切换后为默认码 0x3A，false = 切换后为备用码 0x3C
  */
 bool ir_user_switch_stb(void);
@@ -116,27 +119,27 @@ bool ir_user_switch_stb(void);
 bool ir_user_switch_tv(void);
 
 /**
- * @brief  按物理键发送红外（学习波形优先，电视电源NEC，其余已定义键歌华RC6）
+ * @brief  按物理键向机顶盒发红外（下载 irstb 优先，否则标准 GY/T 407 表 B.1 NEC）
  * @param  key 物理按键号（K1..K29）
- * @note   歌华未定义键不发送；已学习的NEC命令0x00仍有效；
- *         可学习键见 ir_key_policy.h 的白名单（16 键：
- *         K1~K11、K13、K14、K17、K18、K19）。
+ * @note   机顶盒路径不查学习值；K1/K12（电视机专属键）和 K16（语音 BLE-only）静默；
+ *         其余键使用当前机顶盒用户码 0x3A/0x3C 和表 B.1 命令码（含静音 K14 0x9C、
+ *         回看 K11 0x37）。
  */
 bool ir_send_key(uint8_t key);
 
 /**
  * @brief  按物理键向**电视机**发红外（电视机业务键与电视模式下的普通键用）
  * @param  key 物理按键号
- * @note   查表顺序：下载值 irtv → 学习值 → ROM NEC 表（用户码 s_ir_user_tv）。
- *         与 ir_send_key() 的区别只在「下载层查哪份文件」和「ROM 回落走 NEC 还是歌华 RC6」。
+ * @note   查表顺序：下载值 irtv → 学习值 → ROM 标准 NEC 表（用户码 s_ir_user_tv）。
+ *         与 ir_send_key() 的区别在下载层文件、学习值仅电视生效以及电视用户码 0x51/0x53。
  *         语音键不参与。
  */
 bool ir_send_key_tv(uint8_t key);
 
 /**
- * @brief  发送低电告警红外码（歌华 RC6 命令 0xC3，机顶盒用户码）
+ * @brief  发送旧歌华低电告警红外码（RC6 命令 0xC3；非 GY/T 407 标准按键值）
  * @return true = 已入队；false = 队列满或 OTA/学习/下载占用
- * @note   载荷与普通按键无关，不参与长按重复；发完由调用方负责休眠。
+ * @note   保留为低电告警兼容路径，不参与长按重复；发完由调用方负责休眠。
  */
 bool ir_send_low_battery(void);
 /** Service pending frames in BLE task; repeat only a successfully sent held key. */
@@ -151,7 +154,7 @@ void ir_user_reset(void);
 void ir_send_pair_code_target(bool television);
 
 /**
- * @brief  发送机顶盒配对请求：歌华RC6系统码0x26、命令0xAD
+ * @brief  发送机顶盒配对请求：标准 NEC 当前机顶盒用户码、命令 0x7D（GY/T 407 §7.2）
  */
 void ir_send_pair_code(void);
 

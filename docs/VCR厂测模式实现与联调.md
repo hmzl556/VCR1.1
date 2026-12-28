@@ -1,5 +1,5 @@
 
-# VCR 遥控器厂测模式实现与联调（上位机 V0.4，2026-12-19）
+# VCR 遥控器厂测模式实现与联调（上位机 V0.4，2026-12-19；2026-12-26 更新 VCR1-IR 小板双向收发）
 
 ## 实现边界
 
@@ -7,12 +7,35 @@
 - 当前连接真实订阅 chr0、实体菜单 K18（TASK_KEYSCAN_MENU）+左方向 K8（TASK_KEYSCAN_LEFT）同时按下、OTA/UPG/红外/语音空闲才允许 ARM。模式在 RAM 中生效。ARM 成功进入厂测时点亮待测遥控器的蓝灯 LED2（PB7），灯在整个厂测会话中常亮。断连、显式退出或 10 分钟无新命令时先熄灭蓝灯，再关闭 CAT1 并软件复位。正常模式不接受厂测命令。
 - 厂测专用 BLE task 分支调度 BLE、红外、语音、ADC 与 UART AT；不跑正常按键、心跳、CAT1 UDP 或 OTA/UPG 轮询。正常语音仍需 chr0/chr2 真订阅，厂测仅 chr0 实订阅即可，不伪造 CCCD。
 - 真实 GAP 和 GATT 订阅确认后，上位机可等待遥控器通过物理组合键授权进入厂测。ARM 成功后由操作员选择并启动测试。SMP 配对成功回报用于状态框显示，厂测仍以实际检测项目判定总结果。
-- CAT1 电源域稳定 3.5 秒后采真实 ADC（单组去极值，现有分压计算 mV），不读旧电量缓存。AT 探测 230400、115200、9600，实际 OK 即 UART 合格；本次 AT+ECICCID 回包校验 18–20 个十六进制字符，分两包上报，提交第二包后关闭 CAT1。语音前也确保 CAT1 断电。不测试 CAT1 网络/服务器。
-- 实际使用 K1 电视电源和 K2 机顶盒电源发码路由：默认 NEC 51/DC 与歌华 RC6-6A-32 26/0C（屏蔽 toggle）。工位可配置期望码。闲置同型遥控器 B 的 PB5/TIM3_CH2 原始载波接收电路复用 `ir_raw.c`，NEC 验证脉宽及反码、RC6 验证 Manchester 和帧头；计算载波频率用于显示/记录（不设置未经标定的频率合格阈值，不测光功率）。B 保留 CAT1 模组，PB2/LTE_EN 拉低，PA4 输出低、PA5 无上拉高阻；通过烧录口 T6 PB1 LOG_TX 单向输出到 Dongle USART2_RX PB10，T4 共地，不连接 PA4/PA5。B 持续监听空闲时约 200ms 上报就绪序号，Dongle 请求时清旧数据，收到新就绪帧才触发 A；只有同序号实收码匹配且遥控器发射请求成功才判 PASS。旧董板 PB5 解调接收接口保留但上位机默认不使用。B 单帧捕获超时 270ms，Dongle 等待超时 5 秒。
+- 电池厂测在 CAT1 上电后等待 `FT_BAT_SETTLE_MS=200 ms` 再采真实 ADC（单组去极值，现有分压计算 mV），不读旧电量缓存。电池分压位于 CAT1 受控供电域，200 ms 不能从原理上排除模组启动电流尖峰和电池内阻压降，因此先做 A/B 实测：同一台样机每次重新上电后，3500 ms 基准三次为 3565/3561/3558 ms、4036/3973/4009 mV（均值 4006 mV、中位 4009 mV、极差 63 mV）；200 ms 版三次为 272/248/289 ms、4004/3994/4036 mV（均值 4011 mV、中位 4004 mV、极差 42 mV）。耗时由约 3.56 s 降至约 0.27 s，节省约 3.29 s，读数均值差约 5 mV、未见额外波动。当前据此在厂测电池单项采用 200 ms；这是单板/当前电池条件下的验证，量产仍需多板及低电量复核。AT 探测 230400、115200、9600，实际 OK 即 UART 合格；本次 AT+ECICCID 回包校验 18–20 个十六进制字符，分两包上报，提交第二包后关闭 CAT1。AT/SIM 仍等待 `FT_CAT1_SETTLE_MS=3500 ms`；语音前也确保 CAT1 断电。不测试 CAT1 网络/服务器。
+- 实际使用 K1 电视电源和 K2 机顶盒电源发码路由：2026-12-26 起两者均走标准 GY/T 407 NEC：K1 使用电视用户码 51/DC（38 kHz），K2 使用机顶盒默认用户码 3A/DC（38 kHz）；历史歌华 RC6 26/0C 仅保留低电告警。工位可配置期望码（若工位 `station.ini` 仍配置旧 K2 `26/0C`，需改为 `NEC 3A/DC`）。2026-12-25 起用 VCR1-IR 专用小板完全替代旧闲置遥控器工装 B，停用 `ir_bridge.inc`、`AT+VCRIRB` 与 PB10/USART2 接收链路：
+  - **发送测试（上位机一项，内部 NEC+RC6 两子项）**：VCR1-IR 小板接收时 PB12 保持低电平（Q1 截止），其与遥控器相同的红外模拟前端把遥控器发来的原始低有效载波从 PB10 输出。Dongle `AT+VCRCAP` 用 PB10/TIM1_CH3 以 1 MHz 原始捕获，空闲高后上报 `+VCRCAP:READY`，上位机再让 DUT 发 K1 NEC `51/DC` 或 K2 NEC `3A/DC`。Dongle 解码后上报 `+VCRCAP:NEC,aa,cc,<Hz>` 或 `+VCRCAP:RC6,ss,cc,<Hz>`，无效 `+VCRCAP:INVALID`，300 ms 无完整帧 `+VCRCAP:TIMEOUT`。两次 DUT 发射均受理、实际解码码值匹配期望且载波在标称（NEC 38 kHz、RC6 36 kHz）±15% 内才 PASS。
+  - **接收测试（上位机一项，内部 NEC+RC6 两子项，APP1 op `0x0E`）**：DUT 启动 PB5/TIM3_CH2 原始载波捕获（复用 `ir_learn_process()`，目标 K1，成功仅上报不写 Flash）；Dongle PB12 复用 TIM1_CH1N 载波输出，TIM6 生成包络，依次发 NEC 51/DC（周期 1684 tick @64 MHz，1/3 占空）与 RC6 26/0C（周期 1778 tick，1/3 占空）；PB10 作为小板 LED 电流反馈输入（内部上拉，空闲高、发射时低）。TIM6 把每个标记/间隔切成不超过 128 µs 的采样片，在每个采样片读取 PB10：mark 段只要任一次读到低即判发射有效，space 段须每次读到高；按原始段计数上报 `+VCRTX:<NEC|RC6>,<aa>,<cc>,<PASS|FAIL|ABORT>,<有效mark段数>/<mark段总数>,<全高space段数>/<space段总数>`；仅当发射反馈完整、DUT 捕获协议/32 位码值匹配、DUT 实测载波周期换算频率在标称（NEC 38 kHz、RC6 36 kHz）±15% 内才 PASS。
+  - VCR1-IR 小板硬件：`factory_testing_tools/vcr_factory/红外小板/SCH_红外测试板_2026-12-19.pdf` 对应网表 `Netlist_Schematic1_2026-12-25.enet`；H1 引脚 1/2=GND、3/4=VCC、5/6=NC、7=PB10、8=PB12，对应接 Dongle GND/3.3V/PB10/PB12。小板无 MCU、无固件，发送与自学习模拟前端与遥控器红外电路一致：PB12→R8→Q1 驱动 IR333C 发射，Q3/Q4 输出到 PB10。发射时 PB12 由 TIM1_CH1N 输出载波，PB10 由 Dongle 采样作为 LED 电流反馈；接收时 PB12 拉低保持 Q1 截止，PB10 作为原始载波输入送 TIM1_CH3。
 - 语音：PC 播放 1 kHz、3 秒；遥控器实际 MIC→SBC→BLE，PC 校验 START/AUDIOEND、SN/TS 和帧数/丢帧；有界队列输送内置 libsbc 1.3 独立解码器做实时 PCM 波形预览，原始 SBC 保存，结束重新解 WAV 后回放及分析中心 1 秒频率、RMS/dBFS、SNR、THD。工位必须固定音量/距离/角度/噪声并标定；整个声学链路筛选而非校准声学仪表。
-- 上位机 `station.ini` 支持工位、操作员、电压、音频、连接 RSSI、红外期待码、Keys 键集合、超时及 TestOrder 项目使能。固件版本项读取实际返回的 8 位数字，显示绿色“已读取”并保存读回值。整机判定以该项是否读取成功为准，旧配置的 `Version` 项会被忽略。测试项增加“芯片 ChipID”（op `0x0D`，APP1 调用 `SystemGetUUID()` 返回 16 字节 Flash UUID，上位机显示 32 位大写十六进制；全 00/全 FF 判 FAIL），并作为测试项列表第一项、位于“固件版本”之上；旧配置中的 ChipID 顺序读取时自动移到第一项，旧完整配置迁移时补入 ChipID 并置顶。历史 CSV/Excel 增加 ChipID 列，旧 10 列记录读取时自动补齐空 ChipID 并保留。工具不采集或记录 SN。V0.4 左侧在“请输入密码”框输入 0000 解锁使能配置。中间可用复选框或 Ctrl、Shift 行选择指定本次要运行的项目，手动启动后按列表顺序执行。按键图全高等比显示，已通过为绿色半透明遮盖，未测留黑框，OK 与四方向的遮盖分开。
+- 上位机 `station.ini` 支持工位、操作员、电压、音频、连接 RSSI、红外期待码、Keys 键集合、超时、蓝牙连接扫描时间 `ScanSeconds` 及 TestOrder 项目使能。`ScanSeconds` 对应“工位配置 → 电池与蓝牙 → 蓝牙连接时间”，范围 5～120 秒，新配置和缺少该项的旧配置默认 30 秒；它控制扫描 GehuaRemote 的窗口，GATT 连接后的链路事件等待仍为 25 秒。固件版本项读取实际返回的 8 位数字，显示绿色“已读取”并保存读回值。整机判定以该项是否读取成功为准，旧配置的 `Version` 项会被忽略。测试项增加“芯片 ChipID”（op `0x0D`，APP1 调用 `SystemGetUUID()` 返回 16 字节 Flash UUID，上位机显示 32 位大写十六进制；全 00/全 FF 判 FAIL），并作为测试项列表第一项、位于“固件版本”之上；旧配置中的 ChipID 顺序读取时自动移到第一项，旧完整配置迁移时补入 ChipID 并置顶。历史 CSV/Excel 增加 ChipID 列，旧 10 列记录读取时自动补齐空 ChipID 并保留。工具不采集或记录 SN。V0.4 左侧在“请输入密码”框输入 0000 解锁使能配置。中间可用复选框或 Ctrl、Shift 行选择指定本次要运行的项目，手动启动后按列表顺序执行。按键图全高等比显示，已通过为绿色半透明遮盖，未测留黑框，OK 与四方向的遮盖分开。
 
 ## 协议 v2：PC-Dongle-DUT
+
+### 当前实现（2026-12-26，VCR1-IR 小板双向收发）
+
+- Dongle 当前版本 `202612261018`：完全移除 `ir_bridge.inc`、`ir_bridge_patch.py` 旧链路和 `AT+VCRIRB`（不再使用 Dongle PB5/TIM3、USART2 RX、PB10 串口接收）。PB12/PB10 一套小板上分时复用：
+  - 发射：PB12=TIM1_CH1N 输出 38/36 kHz 载波（仅 OC1N，CC1NP=0；CCR1=0 时 PB12 低），TIM6 1 MHz 产生 NEC/RC6 包络，以 128 µs 为最大采样片读取 PB10→GPIO 输入上拉的 Q4 电流反馈：mark 段只要有任一片 PB10 为低即有效，space 段全部采样为高才有效。首版在整段末尾只采一次，实机反馈 `28/34,33/33`，因采样相位落在载波高相位而漏判 mark，已改多片采样。`AT+VCRTX=NEC,aa,cc` / `AT+VCRTX=RC6,ss,cc` 启动后立即 `OK`，完成后 `+VCRTX:...`。
+  - 接收：PB12 保持低（TIM1 CH1N CCR1=0，Q1 截止）；PB10=AF1 TIM1_CH3，TIM1 预分频 63（1 MHz）捕获下降沿，`TIM1_CC_IRQn` 记录原始脉冲，TIM6 在最后捕获沿后 300 µs 无新沿时闭合一个 mark；用与遥控器学习相同的载波直方图/帧结构校验解码 NEC/RC6并测量载波频率。新 `AT+VCRCAP` 启动一次采集：PB10 空闲高时上报 `+VCRCAP:READY`，随后 `+VCRCAP:NEC,aa,cc,<Hz>` / `+VCRCAP:RC6,ss,cc,<Hz>` / `+VCRCAP:INVALID` / `+VCRCAP:TIMEOUT`（300 ms）。PB5 解调代码不再使用，也不再依赖 PB5 外接接收头。
+  - `AT+VCRTX`/`AT+VCRCAP` 参数均为手写解析，不依赖 ARMCC `sscanf`；Dongle 拒绝时上位机失败详情带原始 `ERROR:n`。
+  - 注意 TIM1 时间基在两种模式间切换：发射 PSC=0、AR=周期-1；接收 PSC=63、AR=65535。`vcr_irtx_start()` 每次恢复发射时基，采集结束 `vcr_ircap_stop_hw()` 恢复 PB10 输入上拉并保留 PB12/CH1N 低。
+- 发送测试（上位机一项含两子项）：每个子项先 `AT+VCRCAP`，收到 `OK` 和 `+VCRCAP:READY` 后发 DUT `FT_IR(0x05)` 或 `FT_IR_STB(0x0B)`；等 DUT 受理 ACK 和 `+VCRCAP:NEC/RC6,...,Hz`，校验协议码与标称 ±15% 频率。不再走 PB5。
+- 接收测试（上位机一项含两子项）：上位机发 DUT `FT_IR_RX(0x0E)`；APP1 启动 PB5 原始载波学习捕获并先回 `0x0E 01` 就绪；上位机再发 `AT+VCRTX=<期望码>`；Dongle 发射并回报 `+VCRTX`；DUT 捕获完成回 8 字节：状态(1=成功/0=失败)、协议(1=RC6/2=NEC)、32 位码值（NEC 四位小端为地址~地址命令~命令，RC6 为 `0x8010sscc` 去 toggle）、16 位载波周期（64 MHz tick）。DUT 只读本次波形不写学习 Flash。
+- 上位机测试项：`5` = 红外发送（NEC 38 kHz + RC6 36 kHz 一项）；`14 (0x0E)` = 红外接收（NEC 38 kHz + RC6 36 kHz 一项）；旧 `station.ini` 的 TestOrder 中 `11` 自动迁移为 `14`，`IrK1`/`IrK2` 为对应期望码。
+- 验证状态：Dongle/APP1/上位机构建均 0 错误 0 警告；上位机协议、发送/接收成功及失败分支自测通过；`tools/test_ir.py`、`tools/check_static.py`（12 条诊断基线）、`dongle/test_factory_swd.py` 通过。
+- 2026-12-26 实机过程：第一轮接收报 `Dongle 拒绝驱动红外小板`，旧 Dongle 的 `AT+VCRTX` 解析改手写后第二轮正常走到发射反馈；发送第二轮已能捕获到波形但解码失败 `NEC 38 kHz 信号解码失败`。接收第二轮 `+VCRTX:NEC,51,DC,FAIL,28/34,33/33`：33 个 space 段全部高，但 6 个 mark 段在整段末尾单次采样时 PB10 为高，属于采样相位问题，已改 128 µs 多片采样并输出诊断。
+  - 发送解码失败时 Dongle 先上报 `+VCRCAP:W,<前10段宽度>`，再上报 `+VCRCAP:INVALID,<CARRIER_FEW|CARRIER_SPREAD|CARRIER_RANGE|FRAME>,n=<段数>,p=<period_ticks>,pk=<峰值格>,a=<接受数>,t=<总数>` 或 `OVF,<段数>`；上位机失败详情拼接这些字段，用于现场定位是载波直方图阈值还是帧宽/协议解码不匹配。`+VCRCAP:NEC/RC6` 成功帧格式不变。
+  - 第三轮：接收已 **PASS**（“接收 NEC 38 kHz + RC6 36 kHz 通过”），证明小板发射、PB10 多片反馈及遥控器原始捕获链路工作正常。发送仍返回 `INVALID,OVF,0`，即首次闭合得到的 mark 宽度小于 80 µs。根因是进入接收模式后 TIM1 通道 4 的 `CCDAT4` 仍为复位值 0，计数器在 0 时产生挂起的 CC4 比较标志；第一次下降沿使能 CC4 中断后立即误闭合并得到 8 µs 宽度。修复：采集启动时将 `CCDAT4=0xFFFF`，且每次设置 `t+100` 后先清 CC4 标志再开中断；另显式 `TIM_ConfigPrescaler(TIM1,63,IMMEDIATE)`。现在 `OVF` 诊断附带 `w=<坏宽度>,psc=<读回>,ar=<读回>`，无效帧仍附前10段宽度与直方图统计。
+  - 实机复测 `202612261004` 仍报 `OVF,n=0,w=8,psc=63,ar=65535`，说明 /64 预分频已生效但 TIM1_CH4 的挂起比较仍提前闭合。最终弃用 TIM1_CH4 比较闭合，改由原本已验证的 TIM6 1 MHz 定时器做 mark 结束看门狗：每个 PB10 载波下降沿重装 `TIM6->CNT=0`，满 300 µs 无新沿才闭合 mark。300 µs 是实机波形调出的阈值：后续复测捕获到了完整 NEC 载波，但引导 9 ms mark 中间出现两次约 105 µs 的反馈/中断空隙，100 µs 阈值把引导码误拆成 5 段（总宽由 67 变 71，`FRAME,n=71,p=1674,pk=26,a=995,t=995`）。最窄的 RC6 空号 444 µs、NEC 空号 562 µs，300 µs 阈值不会吞并合法空号。若发生旧更新挂起，则用 `(TIM1->CNT-last_fall)<296` 丢弃并等下一次超时。`TIM1_CC_IRQn` 只负责捕获 CC3，`TIM6_IRQn` 在采集时负责 mark 结束，在发射时负责包络切片，二者不会同时激活。`OVF` 时另发 `+VCRCAP:DBG,e=<下降沿数>,t0=<首次时间>,tl=<末次>,cn=<闭合时CNT>,c4=<闭合次数>` 供诊断。
+  - 实机复测 `202612261018` 后 NEC 原始捕获和解码均已通过，帧码为 51/DC，实测输出载波 `38209 Hz`；但旧上位机把 Dongle 已经换算好的 Hz 当作 64 MHz 周期再除一次，显示成 `1675 Hz` 并误判频率异常。修正为上位机直接采用 `+VCRCAP:<协议>,<aa/ss>,<cc>,<Hz>` 第四字段的 Hz 值，不再二次换算；自测断言更新为真实寄存器口径的 `38209 Hz`/`36000 Hz`/`24000 Hz`，防止再次出现单位错误。
+  - 实机最终结果：红外发送 **PASS**，`NEC,51,DC @ 38209 Hz；RC6,26,0C @ 36199 Hz 通过`；红外接收 **PASS**，`接收 NEC 38 kHz + RC6 36 kHz 通过`。`202612261018` Dongle 与 `202612261023` 上位机已完成双向红外流程实机验证；批量重复性、安装距离及角度仍需产线确认。
+
+### 历史：旧工装 B 联调记录（2026-12-19，已废弃，不再适用）
 
 - 红外工装 B 启动后保持 PB7 蓝灯常亮，作为运行指示，不参与红外检测结果判定。
 - B/Dongle 新版已手工下载，B 蓝灯常亮、T6→PB10 与 T4/GND 共地。用户以 Dongle 供电（实际电压及 CAT1 电源域未实测确认）。本地 COM17@115200 实收 `+VCRFT:2,BR1601A01,FACTORY`、`AT+VCRIRB?` 的 `OK` 和 `+VCRIRB:2`、`AT+VCRIRB` 的 `OK` 和 `+VCRIRREADY:1`，5 秒未触发红外时正常返回 `+VCRIR:TIMEOUT`；新的单向串口、B 就绪门控及空闲超时已实机验证，NEC/RC6 光学实收尚待 A 发码。
@@ -32,9 +55,10 @@
 | AT+VCRPAIR=handle（旧 Dongle 诊断兼容接口，厂测流程不调用） | 非持久 SMP / 真实加密完成 +VCRPAIR:handle,OK 或 FAIL；失败前 `+VCRPAIRERR:handle,SMP,xx`（协议栈 pairing_failed.reason）或 `+VCRPAIRERR:handle,ENC,xx`（encrypt_cmpl.status），xx 为原始十六进制值 |
 | AT+DISCONN=0000 | +VCRDOWN:handle、+VCRREASON:reason |
 | AT+SEND=hhhh,4, + 原始 F7 56 46 op + CR | OK 仅表示受理，测试须收到真实 DUT 通知/事件 |
-| AT+VCRIRB? | 清理旧串口缓存，等待 B 新发送的 `VCRIRB,2,<序号>` 心跳，实收后返回 `+VCRIRB:2` |
-| AT+VCRIRB | 清除旧串口缓存，等 B 新就绪心跳，`+VCRIRREADY:<id>` 后才发 DUT 指令；同序号有效帧 `+VCRIRHZ:<Hz>` 后 `+VCRIR:NEC,51,DC` 或 RC6,26,0C / INVALID / TIMEOUT / UARTERR,ORE / UARTERR,RING / UARTERR,ORE_RING / UARTERR,SEQ；SEQ 附 `+VCRIRERR:SEQ,<原序号>,<新序号>,<最近坏行>` |
-| AT+VCRIR | 保留旧 Dongle PB5 捕获接口供诊断，当前上位机不调用 |
+| AT+VCRCAP | 启动 VCR1-IR 小板 PB10/TIM1_CH3 原始载波采集一次，立即回 `OK`；PB10 空闲高后异步上报 `+VCRCAP:READY`。捕获完整帧后上报 `+VCRCAP:NEC,aa,cc,<Hz>` 或 `+VCRCAP:RC6,ss,cc,<Hz>`（aa/ss、cc 为地址/系统码和命令，Hz 为实测载波），信号畸形/条纹不合格 `+VCRCAP:INVALID`，300 ms 无完整帧 `+VCRCAP:TIMEOUT`。用于红外发送测试。 |
+| AT+VCRIR | 旧 Dongle PB5 解调输入诊断接口仍保留在源码中，不连接 VCR1-IR 小板且上位机不再调用。 |
+| AT+VCRTX=NEC,aa,cc / AT+VCRTX=RC6,ss,cc | 驱动 VCR1-IR 小板：NEC 固定 38 kHz / 32 位地址+命令（aa=地址、cc=命令），RC6 固定 36 kHz / Gehua RC6-6A-32（ss 系统码、cc 命令）。启动成功立即回 `OK`，完成后异步上报 `+VCRTX:<NEC\|RC6>,<aa/ss>,<cc>,<PASS\|FAIL\|ABORT>,<低电平标记数>/<标记总数>,<高电平间隔数>/<间隔总数>`；PASS 要求全部标记采样到 PB10 低且全部间隔采样到 PB10 高。 |
+| AT+VCRIRB? / AT+VCRIRB | 已废弃并从新版 Dongle 移除；旧工装 B 链路不再使用。 |
 | DATA:hhhh,lll,binary（CRLF 包围） | lll=3 位十进制 payload 长度，厂测返回、SBC 或 START/AUDIOEND |
 
 | op | 功能及响应 |
@@ -43,7 +67,8 @@
 | 02 | 固件版本，8 位 ASCII 数字 |
 | 03 | 组合键释放后采键，0x83 事件 payload=实际丝印号 |
 | 04 | ADC 2B little endian mV |
-| 05 / 0B | K1 TV / K2 STB 实际发码路由，1B 是否受理 |
+| 05 / 0B | DUT 发码：05=K1 电视电源 NEC 38 kHz 51/DC，0B=K2 机顶盒电源 RC6 36 kHz 26/0C；1B 是否受理。上位机发送测试项内部依次使用两项，各对应一次 `AT+VCRCAP` 小板 PB10 原始捕获。 |
+| 0E | 红外接收测试（APP1 `FT_IR_RX`）：先回 1B `01` 表示 PB5 原始载波捕获已启动；捕获结束回 8B：状态(`01` 成功/`00` 失败或超时)、协议(`02`=NEC/`01`=RC6)、32 位码值 LE、16 位 64 MHz 载波周期 LE。15 秒捕获超时；仅本次返回波形后释放，不保存学习 Flash。启动失败重试 1 秒后也回 8B：`[0]=00`、`[1]=原因码`（1 采集已运行/2 目标键不可学习/3 OTA 占用/4 红外发射未结束/5 CAT1 忙/6 C 堆分配采集缓冲失败）、`[2..3]=失败时最大可分配块 LE`（仅原因 6 非零），上位机在未收到就绪时立即判 FAIL 并显示原因，不等 30 秒项目超时。 |
 | 06 | AT：1B 波特率索引 0=230400、1=115200、2=9600 |
 | 07 | 新 ICCID，先 10 字符，后 8–10 字符 |
 | 0D | 芯片 ChipID：读取 BR1601 内部 Flash UUID（`SystemGetUUID()`，16B 原始字节），一次通知 20B（4B 头 + 16B UUID）；上位机显示 32 位大写十六进制，全 00 或全 FF 判 FAIL |
@@ -57,6 +82,10 @@
 
 遥控器 APP1（2026-12-24 语音 SN 改包序号、唤醒清除旧间隔缓存并重新协商、工作态固定请求 10ms 且从机延迟 0 A/B、关闭 TRANS payload/raw hex 日志修订）：Keil ARMCC 5.06，C 优化 Level 1（`<Optim>2</Optim>`，原 Level 0），0 错误 0 警告，Flash 0x01004000，最大 225280B。实际镜像 194236B（0x2F6BC），余 31044B；未压缩 LR_IROM1 0x30108/0x37000，余 28408B。RW_IRAM0 0x2378/0x2400，结束 0x20003F78，余 136B；RW_IRAM1 0x7BE0/0x7BE0 无余量，结束 0x2000BBE0。原 8192B C heap 和 MCU_STACK 1024B UNINIT 保留；上板仍需监控运行堆/栈，尤其语音阶段。Keil 构建路径为 bleuart/prj/Objects 与 bleuart/prj/Listings。
 APP1 SHA256 90B03237F83C6C9F897F34C05D8B29AAD5461CD6EBB8D540C8A7EA281F9AFE5A。
+
+2026-12-25 增加 `FT_IR_RX (0x0E)` 后重新构建 APP1：0 错误 0 警告，`Program Size: Code=180160 RO-data=8656 RW-data=10016 ZI-data=28224`，`ble.bin` 196108 字节，SHA256 `EE522ADB33130328A3B1E7AC3364FD477F550F3FF9EBFFB38529752ADFC52384`；`LR_IROM1` 0x308B0/0x37000，`ER_IROM1` 结束 0x01031340，`RW_IRAM0` 0x23D0/0x2400（结束 0x20003FD0），`RW_IRAM1` 0x7BE0/0x7BE0（结束 0x2000BBE0），`MCU_STACK` 0x2000BC00–0x2000C000 不变。Dongle 2026-12-26 加入 PB10/TIM1_CH3 原始载波接收、TIM6 300 µs mark 看门狗、128 µs 发射反馈采样和诊断后重建为 `202612261018`，0 错误 0 警告，`Code=127124 RO-data=16388 RW-data=15880 ZI-data=21292`；`RW_IRAM0` 0x1FDC/0x2400，`RW_IRAM1` 0x7760/0x8000；HEX 425155 字节 SHA256 `089089519DC3564AEC7D41C665069189E433BF3042DC758304DC568F11834041`，BIN SHA256 `960D998EE1EDFDD7758D0E081FBE41A26E7C04084DF0CC5F2A5BDF663C938566`。上位机 `VCRFactory.exe` 构建 `202612261023`（`host/build.ps1 -HostOnly` 自测通过），434688 字节 SHA256 `7B00D9AD5C6BBBE8248B9A22BDD3363987C85ED288C64231C262E11EBDB56918`。
+
+2026-12-26 上位机新增 `ScanSeconds`（默认 30，可设 5～120），重建为 `202612261029`，自测通过，435200 字节 SHA256 `D0213F76C29C1419AE9B73D291AAAFA9F7D53D52F614450DCDA42386D73CB526`；随后加入电池取样耗时日志，重建为 `202612261038`，自测通过，435712 字节 SHA256 `B7BB9AA56EAC6863904B4E4279150C200720D5621C0FEE957784314529BCB26F`。未选择串口即点“打开串口”的提示改为与厂测弹窗一致的 12 pt 微软雅黑 UI 提示框，文案更正为“请选择Dongle串口。”；重建为 `202612261957`，自测通过，437248 字节 SHA256 `49CBF6B8B5C8902A6587863C4375DC31F4C0AE0F6A8CC6E41528D860A4C2E26E`。日志在每次下发 FT4 时开始计时，收到 2 字节电压回包时记录“电池取样耗时: N ms（下发 FT4 至收到电压）”，不改变 mV 结果与历史格式，仅用于测速。Dongle 不变，仍为 `202612261018`。针对修改 APP1 后红外接收报“未收到实测结果或超时”，在不新增 RAM 的前提下让 `ir_learn_start()` 复用现有 `s_error` 保存失败原因（新增无状态访问器 `ir_learn_last_start_error()`），`FT_IR_RX` 启动失败回包带原因码及堆最大可分配块；上位机改为一旦在等待就绪期间收到状态 00 的 8B 回包即判 FAIL 并显示具体原因，不再误等项目超时。APP1 重建 0 错误 0 警告：`Code=181980 RO-data=8784 RW-data=10024 ZI-data=28224`，`ER_IROM1` 结束 0x01031ADC，`RW_IRAM0` 结束 0x20003FD8，`RW_IRAM1` 结束 0x2000BBE0；`ble.bin` 198060 字节 SHA256 `EB2BEBB01F0E121404185BFF1640588407C2A3E7D4B4A4D378DF8A98DE7D6232`，`ble.bin.sha256` 已同步，`tools/test_ir.py`、`tools/check_static.py`（12 条基线）通过。上位机重建 `202612262151`（437760 字节，SHA256 `7136BD66F41B461495E123D539B5EDE0727CEB4E220ADB8C8126404E5DB1DE4A`，协议/流程/工位/窗体自测通过）。APP1 电池等待曾因 CAT1 受控供电域的启动负载风险先行撤回 3500 ms；随后用专用测试镜像完成 A/B 上板测速（见上），200 ms 版读数未见额外劣化，因此最终采用电池单项 200 ms、AT/SIM 3500 ms：0 错误 0 警告，`Program Size: Code=180168 RO-data=8656 RW-data=10016 ZI-data=28224`、`ER_IROM1` 结束 0x01031348，`ble.bin` 196116 字节 SHA256 `3D843B22E350B1ACFC8A625DC3CDD514D7C85345F71D0BD4319C4BEA6386AE89`，`ble.bin.sha256` 已同步，Keil `Objects/ble.axf` 同步；`tools/test_battery.py`、`tools/check_static.py`（12 条诊断基线）通过。此镜像与已下载的 200 ms 测速版相同，无需重烧 APP1；此前 3500 ms 基准 `78C85DCE...` 不再作为生产目标。
 
 分支切换后，APP1 厂测源码及对应回归测试从原厂测分支的 GitHub Desktop 暂存恢复。Keil 工程沿用当前工程配置，在隔离副本中使用当前 CAT1 配置重编，0 错误、0 警告。验证镜像为 220696 字节，处于 225280 字节的 APP1 预算内。链接映射通过 Flash、RW_IRAM0、RW_IRAM1 和主栈边界检查。11 项本地检查通过，静态分析为基线的 12 条诊断。组合键及厂测项目的实机验收见下文原联调记录。
 
@@ -117,7 +146,7 @@ Dongle BR1601A01 独立镜像（2026-12-19 SMP 失败诊断修订）0 错误 0 �
 
 - MIC 指标名称统一从各组左边缘绘制，只读数值框也按组左对齐。名称列按组内最长名称留出少量间距，多出的宽度留在单位右侧。
 
-- 单次扫描窗口为 20 秒，从 Dongle 确认开始扫描后计时。底部用“正在扫描 12/20 秒”这样的格式显示已过时间。到时自动停止，也可提前点击“停止扫描”。
+- 单次扫描窗口由工位配置 `ScanSeconds` 控制，默认 30 秒，可设 5～120 秒，从 Dongle 确认开始扫描后计时。底部用“正在扫描 12/30 秒”这样的格式显示已过时间和当前配置总时长。到时自动停止，也可提前点击“停止扫描”。
 
 - “全选”位于“重置测试项目”左侧，两个按钮同尺寸。检测列表的项目全部选中后显示“取消全选”，再次点击清空选择。测试由操作员点击“开始所选测试”启动。
 
@@ -141,7 +170,7 @@ Dongle BR1601A01 独立镜像（2026-12-19 SMP 失败诊断修订）0 错误 0 �
 - Dongle 固件增加构建时间版本：Keil Before Build/Rebuild 调用 `stamp_dongle.ps1` 生成本地时间 `yyyyMMddHHmm` 并写入 `user/src/vcr_dongle_version.h`，同分钟重复构建自动等待到下一分钟；`AT+VCRFT?` 在 `+VCRFT` 后回复 `+VCRFTVER:<版本>`，`dongle/build.ps1` 校验输出镜像确实包含该版本串。上位机连接后校验日期格式并在「固件烧录」页 Dongle 连接状态和「测试」页底部状态显示版本，老 Dongle 无该回复时显示「固件版本未上报」。上述版本改动已编译通过，尚需把新版 Dongle 镜像写入开发板后实机确认显示与烧录。
 - 新增厂测项“芯片 ChipID”（op `0x0D`）：APP1 在 `cs/src/ble_dtss.c` 的 `vcr_factory_poll` 中调用 `SystemGetUUID()` 返回 16 字节 Flash UUID；主机显示 32 位大写十六进制，历史 CSV/Excel 增加 ChipID 列，旧 10 列记录自动补齐空 ChipID 并重写新表头。按用户要求作为测试项第一项，位于“固件版本”之上，`TestProjects` 与默认 `TestOrder` 置首，旧配置含 ChipID 时读取自动置首。全 00/全 FF 判 FAIL，非 16 字节回包判 FAIL；该功能需下载新版 APP1，Dongle 无需为 ChipID 更新，本工具不采集或记录 SN。已完成 Windows 上位机与 APP1 构建、协议/窗体自测，实机 ChipID 读取待上板验收。
 - MIC 采集期间波形右下时间栏实时显示“已录 m:ss.ff”：`WaveformView.SetLiveElapsed` 显示 `VoiceCapture.RecordedSamples`（有效帧数 × 128 采样，16 kHz），每 50 ms 刷新；完成解码后显示回放位置 / 总时长，解码失败或重置时恢复“—”。Dongle/APP1 无需改动，仅更新上位机。
-- 修复厂测连接后蓝灯仍按配对快闪：当日上午工作区把 `ble_gap_led_indicate()` 改为仅 `peer_bonded_count()!=0` 才算配对成功（正常配对须绑定完成才慢闪三下，已提交 `962a97a` 仍是连接即停）。厂测 Dongle 只建立 GATT、不发起 SMP 绑定，故原 `g_pairing_active && !paired` 期间一直快闪直到 ARM。现 `ft_request()` 收到当前已订阅对端的首个合法 `F7VF` 厂测帧即调用 `ble_gap_pairing_led_hold()`，进入 `PAIR_LED_HELD` 熄灭 LED2；不改 `g_pairing_active`，正常配对仍保持“连接后到绑定完成前快闪、绑定完成慢闪三下”，工装断开或重新配对后自动恢复。不新增静态 RAM；Dongle 与厂测上位机无需改动，需更新遥控器 APP1。
+- 修复厂测连接后蓝灯仍按配对快闪：当日上午工作区把 `ble_gap_led_indicate()` 改为仅 `peer_bonded_count()!=0` 才算配对成功（正常配对须绑定完成后才慢闪；2026-12-26 起成功慢闪两下，已提交 `962a97a` 仍是连接即停）。厂测 Dongle 只建立 GATT、不发起 SMP 绑定，故原 `g_pairing_active && !paired` 期间一直快闪直到 ARM。现 `ft_request()` 收到当前已订阅对端的首个合法 `F7VF` 厂测帧即调用 `ble_gap_pairing_led_hold()`，进入 `PAIR_LED_HELD` 熄灭 LED2；不改 `g_pairing_active`，正常配对仍保持“连接后到绑定完成前快闪、绑定完成后慢闪两下”，工装断开或重新配对后自动恢复。不新增静态 RAM；Dongle 与厂测上位机无需改动，需更新遥控器 APP1。
 - 构建保护：`tools/build.ps1` 增加 `LR_IROM1` 装载区上限检查，防止压缩后的 RW 初值把 APP1 末尾挤出 220KB 分区覆盖 APP2；APP1 当前装载区余量仅 32B。
 - 导出格式（上位机 `202612232209`）：`history.csv` 结构不变，继续保存每轮每项明细。`WithExportHeader()` 读取原始行时按 MAC 汇总，同一设备只输出最新时间的一轮，导出列为 Time、MAC、ChipID、ICCID、Version、Station、Operator、Overall 共 8 列；该版本 Time 去掉 `_MAC` 后缀后仍保留 19 位含毫秒格式 `yyyyMMdd_HHmmss_fff`（后续按用户反馈缩短到秒，见下条）；Item/State/Result 不导出。最初工具栏“导出记录”只导出当前轮，实测仅一台设备一行；按用户反馈改为读取全部历史按设备汇总，历史弹窗导出筛选结果；ICCID/ChipID 仍为文本。`TestSummaryExport` 自测覆盖去重、取最新、列顺序、时间截断和旧 10 列记录兼容。
 - 历史时间范围导出（上位机 `202612232225`）：历史弹窗将原时间文本框替换为“开始时间”“结束时间”两个 `yyyy-MM-dd HH:mm:ss` 选择器，默认取历史最早/最晚记录，修改即按运行时间过滤 `visible` 再交给 `WithExportHeader()` 汇总导出。范围按秒闭区间匹配，毫秒记录仍归入所在秒；起止倒置时不显示记录且禁用“导出查询结果”。默认保存名含起止时间段 `VCR_history_<from>_<to>.xlsx`。自测补充区间外排除、结束秒包含和边界秒包含，Windows 上位机编译及全部自测通过。

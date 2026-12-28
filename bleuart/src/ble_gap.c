@@ -136,6 +136,7 @@ static volatile uint8_t s_disconnect_work_pending = 0U;
 #define BLE_CONN_WORK_INTV_MAX     0x0009U// 对端可回退 11.25ms；本次仍按有效快链路使用
 #define BLE_CONN_WORK_LATENCY      0    // A/B：工作态从机延迟 0，取消跳过连接事件
 #define BLE_CONN_WORK_TIMEOUT      800
+#define BLE_CONN_VOICE_READY_MAX_INTV 19U /* 19 × 1.25ms = 23.75ms */
 
 typedef struct {
 	uint32_t magic;
@@ -247,13 +248,46 @@ static void ble_conn_params_apply(peer_t peer, const ble_conn_param_store_t *par
 static uint32_t s_cccd_retry_tid = BR_TIMER_INVALID_HANDLER;
 static uint8_t s_cccd_retry_count, s_connection_generation;
 static uint16_t s_conn_interval;
+/* 组合键触发的 BLE 会话标志：g_pairing_active 控制连接广播与 LED 提示，
+ * s_app_link_only 区分非 APP 会话（0）与手机 APP 键值下载的“只连接不配对”模式：
+ *   0=非 APP 模式，1=已触发等待手机连接（不配对、不绑定），2=非绑定手机已连接（连接期间仍拒绝配对），
+ *   3=iPhone APP 退出下载页取消 UPG 订阅，等待下一轮任务上下文主动断链。 */
+#define APP_LINK_NONE     0u
+#define APP_LINK_WAIT     1u
+#define APP_LINK_CONNECTED 2u
+#define APP_LINK_CLOSING   3u
+static uint8_t s_app_link_only;
+/* APP 等待期连续拒绝已绑定 STB 回连的次数：前 3 次逐条打印，之后每 10 次或结束时汇总。 */
+static uint16_t s_app_reject_count;
+volatile bool g_pairing_active = false;
+
+static void app_reject_log_end(void)
+{
+    if (s_app_reject_count > 3u && (s_app_reject_count % 10u) != 0u) {
+        co_printf("[GAP  ] APP connect-only: bonded STB reconnect rejected total %u times\r\n",
+                  (unsigned)s_app_reject_count);
+    }
+    s_app_reject_count = 0u;
+}
+
+static void app_reject_note(void)
+{
+    ++s_app_reject_count;
+    if (s_app_reject_count <= 3u) {
+        co_printf("[GAP  ] APP connect-only: reject bonded STB reconnect, keep waiting\r\n");
+    } else if ((s_app_reject_count % 10u) == 0u) {
+        co_printf("[GAP  ] APP connect-only: bonded STB reconnect rejected %u times (throttled)\r\n",
+                  (unsigned)s_app_reject_count);
+    }
+}
 /* 新会话从默认 ATT MTU 开始，只接收当前对端的协商结果。 */
 static uint16_t s_att_mtu = 23U;
 static uint16_t s_tx_octets;
-/* 工作态参数恢复：待机/休眠唤醒后先清掉休眠前的间隔缓存，再让栈回主循环延时发
- * 请求，避免在唤醒调用栈里直接发 L2CAP 更新（实机唤醒后不产生 [GAP] conn upd 回报），
- * 也避免把休眠前的 8~9 缓存当作唤醒后的实际间隔直接开录。请求挂起期间不重复发送；
- * 超过 CONN_UPDATE_RETRY_MS 没有回报才允许下一次请求重发。 */
+/* 工作态参数恢复：待机/休眠改为语音可用的 18.75ms/lat100 后，唤醒时若 GAP 已确认的
+ * 间隔 ≤23.75ms，可直接按该间隔开录，同时仍由主循环延时请求 10ms/lat0 升级吞吐。
+ * 缓存为 0（未知）或 >23.75ms 时清 0，等新的 GAP 成功回报后才允许语音。
+ * 请求挂起期间不重复发送；超过 CONN_UPDATE_RETRY_MS 无回报才允许语音路径重发一次。
+ * 实机证明每 900ms 连续发 le_conn_update 会让 STB 始终不回报，因此不做周期重发。 */
 #define WAKE_CONN_RESTORE_DELAY_MS  50U
 #define CONN_UPDATE_RETRY_MS        900U
 static uint8_t s_conn_update_pending;
@@ -264,8 +298,10 @@ static void conn_parm_updata_handle(uint8_t event, void *arg);
 void ble_gap_schedule_working_restore(void)
 {
     if (g_peer == NULL || vcr_factory_active()) return;
-    /* 唤醒后的实际间隔未知：定时器发出工作请求并收到新的成功回报前，不按旧缓存开录。 */
-    s_conn_interval = 0u;
+    /* 休眠参数本身已≤23.75ms时保留缓存供立即开录；慢链路/未知仍清0等待新回报。 */
+    if (s_conn_interval == 0u || s_conn_interval > BLE_CONN_VOICE_READY_MAX_INTV) {
+        s_conn_interval = 0u;
+    }
     s_wake_restore_armed = 0u;
     s_conn_update_pending = 0u;
     if (conn_update_timer_id != BR_TIMER_INVALID_HANDLER) {
@@ -291,7 +327,7 @@ bool ble_gap_voice_interval_ready(void)
      * 慢链路），按未就绪等待首次 [GAP] conn upd 成功且 ≤19 再开录；厂测沿用
      * 工装 Dongle 设置的间隔，不等待。 */
     if (vcr_factory_active()) return true;
-    return s_conn_interval != 0U && s_conn_interval <= 19U;
+    return s_conn_interval != 0U && s_conn_interval <= BLE_CONN_VOICE_READY_MAX_INTV;
 }
 
 /* HID / 语音(chr0+chr2 双通道) / RC(订阅+本会话 CONF) 全部就绪才停自旋 */
@@ -307,6 +343,11 @@ static void cccd_retry_handle(uint8_t event, void *arg)
     (void)arg;
     if (event != s_connection_generation || g_peer == NULL) return;
     s_cccd_retry_tid = BR_TIMER_INVALID_HANDLER;
+    /* APP 只连接模式是手机键值下载，不是 STB 语音/RC/HID 会话：不强制打开任何 CCCD。 */
+    if (ble_gap_app_connect_active()) {
+        s_cccd_retry_count = 0u;
+        return;
+    }
     /* 这里不能要求 peer_bonded_count() > 0：恢复出厂后首次配对时，绑定/加密在连接之后才完成，
      * 旧逻辑在未绑定时直接 return 且不再重排定时器，绑定完成后再也没人打开 CCCD →
      * 按键被 hid_kbd_send_report() 静默丢弃
@@ -371,6 +412,8 @@ static void ble_gap_peer_bonded(gap_event_t ev, void *ctx, peer_inf_update_t *ar
 {
     /* Do not persist a factory fixture's temporary pairing. */
     if (vcr_factory_active()) return;
+    /* 手机 APP 键值下载连接模式只允许连接，不保存任何配对/绑定信息。 */
+    if (g_pairing_active && s_app_link_only != APP_LINK_NONE) return;
     co_printf("peer bonded! inf_sz:%d", (int)arg->inf_sz);
     if (arg->inf != NULL && arg->inf_sz > 0 && arg->inf_sz <= BLE_BONDING_MAX_DATA_SZ)
     {
@@ -423,12 +466,22 @@ static void ble_gap_peer_recover_cmpl(gap_event_t ev, void *ctx, peer_recover_cm
 
 void ble_gap_connected(gap_event_t ev, void *ctx, gap_conn_cmpl_t *arg)
 {
+    bool app_link = false;
+
     if (arg == NULL || arg->result != GAP_HCI_STATUS_OK || arg->peer == NULL) {
         co_printf("[GAP  ] failed connection ignored\r\n");
         return;
     }
     /* 休眠期间保持的是已建立连接；入睡前广播竞态产生的新连接直接拒绝 */
     if (pm_state_get() == PM_STATE_SLEEP) {
+        le_conn_destory(arg->peer);
+        return;
+    }
+    /* APP 只连接等待手机期间，已绑定的 STB 会用旧 LTK 自动回连，不发起 SMP，
+     * ble_peer_pair_req() 拦不住。连接建立时按“已绑定”拒绝，保持等待手机。 */
+    if (g_pairing_active && s_app_link_only == APP_LINK_WAIT && peer_is_bonded(arg->peer)) {
+        app_reject_note();
+        ble_adv_app_wait_reject();
         le_conn_destory(arg->peer);
         return;
     }
@@ -443,16 +496,32 @@ void ble_gap_connected(gap_event_t ev, void *ctx, gap_conn_cmpl_t *arg)
 	co_printf("conn complete, %08X, %02X", (uint32_t)arg->peer, arg->result);
 	bleConnectOk = 0xa6;	// 连接成功标志，语音notify需要！！！！！！
 	g_peer = arg->peer;
+	/* APP 连接模式下收到非绑定手机连接：记录已连接（仍按只连接不配对处理 LED/配对请求）。 */
+	if (g_pairing_active && s_app_link_only == APP_LINK_WAIT) {
+		s_app_link_only = APP_LINK_CONNECTED;
+		app_link = true;
+		app_reject_log_end();
+	}
 	co_printf("Connected peer: %08X", (uint32_t)g_peer);		
 	ble_adv_stop(); // 符合GY/T 407-2024 条款附录C.2
-	ble_rc_svc_on_connect(g_peer);
+	/* APP 只连接模式不恢复旧 STB 的 RC CONF，也不强制打开 HID/语音/RC CCCD；
+	 * 手机下载键值只用 UPG 服务；手机断开后原 STB 绑定与 RC 缓存仍保留。 */
+	if (!app_link) {
+		ble_rc_svc_on_connect(g_peer);
+	} else {
+		co_printf("[GAP  ] APP connect-only: skip RC restore\r\n");
+	}
 	// 通知电源管理状态机：连接建立，由配对/回连态切换到工作态
 	pm_notify_connected();
 	// 连接后延时触发参数更新，避免刚连接时立即修改导致失败
 	conn_update_timer_id = sdk_timer_add(3000, s_connection_generation, conn_parm_updata_handle, NULL); // 符合GY/T 407-2024 条款5.1.2.3
 	/* CCCD 自旋与参数更新定时器解耦：连上即起（每 500ms 一次，第 6 次约 2.5s 强制打开），
-	 * 不再搭 3s 参数定时器的车等 3s+2.5s=5.5s。 */
-	cccd_retry_handle(s_connection_generation, NULL);
+	 * 不再搭 3s 参数定时器的车等 3s+2.5s=5.5s。APP 手机链路不启动自旋也不强制使能。 */
+	if (!app_link) {
+		cccd_retry_handle(s_connection_generation, NULL);
+	} else {
+		co_printf("[GAP  ] APP connect-only: skip CCCD force-enable\r\n");
+	}
 }
 
 void ble_gap_disconnected(gap_event_t ev, void *ctx, gap_disc_cmpl_t *arg)
@@ -484,6 +553,16 @@ void ble_gap_disconnected(gap_event_t ev, void *ctx, gap_disc_cmpl_t *arg)
 	}
 
 	/*
+	 * APP 连接模式：若手机已连接后断开，退出该模式，后续按已有 STB 绑定恢复回连；
+	 * 若只是触发时主动断开的原 STB 连接（仍在等待手机），保持等待状态不退出。
+	 */
+	if (g_pairing_active && (s_app_link_only == APP_LINK_CONNECTED ||
+	                         s_app_link_only == APP_LINK_CLOSING)) {
+		s_app_link_only = APP_LINK_NONE;
+		g_pairing_active = false;
+		co_printf("[GAP  ] APP link closed, exit connect-only mode\r\n");
+	}
+	/*
 	 * 通知电源管理状态机：连接断开。
 	 * PM 根据是否有绑定记录自动决定进入回连态或配对态。
 	 * 注意：此调用必须在 bleConnectOk/g_peer 清零之前执行，
@@ -505,11 +584,37 @@ void ble_gap_disconnected(gap_event_t ev, void *ctx, gap_disc_cmpl_t *arg)
 	co_printf("\r\n[DISCONNECT] OK! %08X, %02X\r\n\r\n", (uint32_t)arg->peer, arg->result);
 }
 
+/* iPhone APP 退出下载页时只取消 UPG 通知订阅（send start type=0），不会主动断链；
+ * 在 APP 只连接模式下把这次取消订阅视为退出请求：由任务上下文断开手机链路，
+ * 走正常断连收尾恢复公共地址并按原 STB 绑定回连。 */
+void ble_gap_app_connect_request_close(void)
+{
+	if (g_pairing_active && s_app_link_only == APP_LINK_CONNECTED) {
+		s_app_link_only = APP_LINK_CLOSING;
+	}
+}
+
+static void ble_gap_app_close_poll(void)
+{
+	if (g_pairing_active && s_app_link_only == APP_LINK_CLOSING) {
+		peer_t peer = g_peer;
+		s_app_link_only = APP_LINK_CONNECTED;
+		if (peer != NULL) {
+			co_printf("[GAP  ] APP link close: UPG unsubscribed, disconnect phone\r\n");
+			le_conn_destory(peer);
+		} else {
+			g_pairing_active = false;
+			s_app_link_only = APP_LINK_NONE;
+		}
+	}
+}
+
 /**
 * @brief 处理 BLE 断开连接的 pending 事件
 */
 void ble_gap_process_disconnect_pending(void)
 {
+	ble_gap_app_close_poll();
 	if (s_disconnect_work_pending == 0U) {
 		return;
 	}
@@ -583,6 +688,12 @@ static void ble_gap_encrypt_cmpl(gap_event_t ev, void *ctx, encrypt_cmpl_t *arg)
 
 void ble_peer_pair_req(gap_event_t ev, void *ctx, pairing_req_t *arg)
 {
+	/* 手机 APP 键值下载连接模式：只连接不配对，拒绝对端发起的 SMP 配对/绑定。 */
+	if (g_pairing_active && s_app_link_only != APP_LINK_NONE) {
+		co_printf("APP connect-only, reject pairing\r\n");
+		smp_pair_accept(arg->peer, false);
+		return;
+	}
 	#if 1
 	co_printf("Just Works pairing, auto accept\r\n");
 	smp_pair_accept(arg->peer,true);
@@ -633,7 +744,7 @@ static void ble_gap_conn_update_cmpl(gap_event_t ev, void *ctx, le_peer_conn_upd
 	// 连接参数更新结果处理：成功则保存为“最新合规参数”
 	if (arg->result == GAP_HCI_STATUS_OK) {
 		s_conn_interval = arg->conn_intv;
-		/* 待机参数 50ms/lat100 不能记进 last_good。只有对端接受首选 10ms + latency 0
+		/* 待机参数 18.75ms/lat100 不能记进 last_good。只有对端接受首选 10ms + latency 0
 		 * 才更新 last_good；若对端回退 11.25ms 或更高 latency，本次会话仍用
 		 * s_conn_interval 判定就绪，但不把回退值保存成下次 3s/唤醒恢复的首选目标，
 		 * 后续仍重新请求 10ms + latency 0。 */
@@ -778,22 +889,21 @@ peer_t ble_gap_get_peer(void)
 
 
 
-/* 配对广播 LED2 指示（外壳背面说明）：
- *   配对中（尚未绑定，含连接后的配对协商）→ 蓝灯【持续快闪】
- *   配对成功（当前连接已完成绑定）        → 蓝灯【慢闪三下】，随后熄灭
- * 以上仅在 音量- K7 + 机顶盒业务 K23 组合键触发后 (g_pairing_active=true) 才走这段逻辑。
+/* 组合键 LED2 指示（GY/T 407-2024 §7.2）：
+ *   STB 正常配对（音量- K7 + 看电视/机顶盒业务 K23）：等待绑定→蓝灯持续快闪，
+ *     绑定成功→慢闪两下后熄灭；已连接+已绑定时再按由 ble_gap_pairing_led_ok() 直接慢闪两下。
+ *   APP 键值下载只连接模式（音量- K7 + 返回 K19）：等待手机→快闪，
+ *     手机已连接（无绑定过程）→慢闪两下后熄灭。
  * 厂测上位机通过 Dongle 连接后只做 GATT 不绑定，并立即发送 F7 56 46 厂测帧；
- * 收到后进入 PAIR_LED_HELD 熄灭，避免把未绑定的厂测链路当成配对中一直快闪。
- * 已连接+已绑定时再按同一组合键（保持原配对，见 combo_key.c combo_pair_keep_linked()）
- * 由 ble_gap_pairing_led_ok() 直接触发蓝灯【慢闪两下】，与 GY/T 407-2024 §7.2 口径一致。 */
+ * 收到后进入 PAIR_LED_HELD 熄灭，避免把厂测链路当成等待连接中一直快闪。 */
 #define PAIRING_LED_FAST_MS       200U   /* 配对中快闪半周期 */
 #define PAIRING_LED_SLOW_MS       500U   /* 配对成功慢闪半周期 */
-#define PAIRING_LED_SUCCESS_TIMES 3U     /* 成功后慢闪次数 */
+#define PAIRING_LED_SUCCESS_TIMES 2U     /* 成功后慢闪次数（GY/T 407-2024 §7.2） */
 
 enum {
 	PAIR_LED_IDLE = 0,      /* 未配对：熄灭 */
 	PAIR_LED_FAST,          /* 配对中：持续快闪 */
-	PAIR_LED_SUCCESS,       /* 配对成功：慢闪三下 */
+	PAIR_LED_SUCCESS,       /* 配对成功：慢闪两下 */
 	PAIR_LED_HELD,          /* 已识别为厂测工装：熄灭，断开或重配后退出 */
 };
 
@@ -802,11 +912,34 @@ static bool     g_pairing_led_state = false;
 static uint8_t  g_pairing_led_left  = 0U;   /* 成功后剩余半周期数 */
 static uint8_t  g_pairing_led_phase = PAIR_LED_IDLE;
 
-volatile bool g_pairing_active = false;
+/* 手机 APP 键值下载连接模式入口：只建立可发现可连接广播，不清除、不覆盖已有绑定；
+ * 若当前连着机顶盒则只断链（保留绑定），让单一 BLE 链路释放给手机 APP。
+ * 等待期间机顶盒用旧绑定自动回连会在 ble_gap_connected() 按 peer_is_bonded() 拒绝；
+ * 新对端的配对/绑定请求由 ble_peer_pair_req() 拒绝。 */
+void ble_gap_app_connect_begin(void)
+{
+	app_reject_log_end();
+	g_pairing_active = true;
+	s_app_link_only = APP_LINK_WAIT;
+	if (g_peer != NULL) {
+		co_printf("[GAP  ] APP connect: disconnect current peer, keep bond\r\n");
+		le_conn_destory(g_peer);
+	}
+}
+
+bool ble_gap_app_connect_active(void)
+{
+	return (g_pairing_active && s_app_link_only != APP_LINK_NONE) ? true : false;
+}
 
 void ble_gap_led_indicate(void)
 {
-	bool paired = peer_bonded_count() != 0U;
+	if (!g_pairing_active && s_app_reject_count != 0u) app_reject_log_end();
+	bool app_only = g_pairing_active && (s_app_link_only != APP_LINK_NONE);
+	/* APP 模式没有配对/绑定过程，以“已连接”作为停止等待快闪的条件；
+	 * STB 正常配对仍以绑定完成（peer_bonded_count）为准。 */
+	bool paired = app_only ? (s_app_link_only == APP_LINK_CONNECTED)
+	                       : (peer_bonded_count() != 0U);
 	bool pairing = g_pairing_active && !paired;
 	uint32_t now = app_now_ms();
 
@@ -840,7 +973,7 @@ void ble_gap_led_indicate(void)
 
 	if (g_pairing_led_phase == PAIR_LED_FAST) {
 		if (g_pairing_active && paired) {
-			/* 快闪 → 配对成功：转入慢闪三下 */
+			/* 快闪 → 配对成功：转入慢闪两下 */
 			g_pairing_led_phase = PAIR_LED_SUCCESS;
 			g_pairing_led_left  = (uint8_t)(PAIRING_LED_SUCCESS_TIMES * 2U);
 			g_pairing_led_ts_ms = now;
@@ -878,10 +1011,10 @@ void ble_gap_led_indicate(void)
 	}
 }
 
-/* 重新开始配对指示：回到 IDLE，下一次 ble_gap_led_indicate() 重新进快闪。
- * combo_do_pair() 里 clear_bonding_info() 会先把 g_pairing_active 置 false 再立刻
- * 置回 true，两次调用之间不会插入 ble_gap_led_indicate()，因此靠标志边沿检测无法
- * 察觉「又来了一次配对」。重复配对时必须显式调用本函数。 */
+/* 重新开始配对/连接指示：回到 IDLE，下一次 ble_gap_led_indicate() 重新进快闪。
+ * STB 配对（clear_bonding_info 会先把 g_pairing_active 置 false 再立刻置回 true）或
+ * APP 连接模式（先置 APP 标志）重复触发时，两次调用之间不会插入 ble_gap_led_indicate()，
+ * 状态机可能残留上一次的 phase（如 PAIR_LED_SUCCESS），必须显式复位才能重新快闪。 */
 void ble_gap_pairing_led_restart(void)
 {
 	g_pairing_led_phase = PAIR_LED_IDLE;
@@ -901,12 +1034,12 @@ void ble_gap_pairing_led_hold(void)
 	CLRLED2;
 }
 
-/* 已连接+已绑定时再按配对组合键：保持原配对，蓝灯慢闪两下（2 下 × 2 个 500 ms 半周期）。
+/* 已连接+已绑定时再按 STB 配对组合键：保持原配对，蓝灯慢闪两下（2 下 × 2 个 500 ms 半周期）。
  * 复用现有 PAIR_LED_SUCCESS 状态机，不新增静态 RAM。 */
 void ble_gap_pairing_led_ok(void)
 {
 	g_pairing_led_phase = PAIR_LED_SUCCESS;
-	g_pairing_led_left  = 4U;
+	g_pairing_led_left  = (uint8_t)(PAIRING_LED_SUCCESS_TIMES * 2U);
 	g_pairing_led_ts_ms = app_now_ms();
 	g_pairing_led_state = true;
 	SETLED2;
@@ -918,8 +1051,10 @@ void ble_gap_clear_bonding_info(void)
 {
     peer_t peer;
 
-    // 清除配对广播活跃标志
+    app_reject_log_end();
+    // 清除配对广播活跃标志与 APP 只连接模式
     g_pairing_active = false;
+    s_app_link_only = APP_LINK_NONE;
     ble_rc_svc_clear_conf_cache();
 
     // 先断开当前连接

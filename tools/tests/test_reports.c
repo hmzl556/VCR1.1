@@ -1,5 +1,11 @@
 #include "mock_merge.h"
+#include <stdlib.h>
 static const uint8_t *SystemGetMacAddr(void){static uint8_t m[6];return m;}
+/* 队列组帧已改为直接写静态槽，回归同时确认不再走应用堆。 */
+static unsigned report_heap_allocs, report_heap_frees;
+#define APP_HEAP_H
+static void *app_heap_alloc(size_t n){++report_heap_allocs;return malloc(n);}
+static void app_heap_free(void *p){++report_heap_frees;free(p);}
 #include "remote_reports.c"
 #include "captured_tag01_fixture.h"
 static unsigned period,updates,ota_tasks;static uint8_t read_data[RC_READ_LEN];
@@ -106,7 +112,7 @@ int main(void){uint8_t value[96],policy[6]={0},good[]={0,1,6,0,0,0,30},bad[]={6,
  {
   uint8_t plain[6]={0,4,0x22,0,1,0x11},a[592],b[592],out[592];
   uint16_t an,bn,on;uint8_t rc;uint32_t pack;unsigned j;
-  remote_reports_init();assert(!remote_queue_tlv_blob(plain,6,1));plain[5]=0x22;assert(!remote_queue_tlv_blob(plain,6,2));
+  remote_reports_init();assert(!remote_queue_tlv_blob(plain,6,1));assert(!report_heap_allocs);plain[5]=0x22;assert(!remote_queue_tlv_blob(plain,6,2));
   an=s_queue[s_q_head].len;memcpy(a,s_queue[s_q_head].buf,an);bn=s_queue[(s_q_head+1)%2].len;memcpy(b,s_queue[(s_q_head+1)%2].buf,bn);
   plain[5]=0x33;assert(remote_queue_tlv_blob(plain,6,3)==REMOTE_QUEUE_FULL);
   assert(s_q_tail<2&&!memcmp(a,s_queue[s_q_head].buf,an)&&!memcmp(b,s_queue[(s_q_head+1)%2].buf,bn));
@@ -119,5 +125,6 @@ int main(void){uint8_t value[96],policy[6]={0},good[]={0,1,6,0,0,0,30},bad[]={6,
    assert(!remote_report_poll(out,sizeof(out),&on,&rc,&pack)&&pack==77);
    assert(!remote_report_poll(out,sizeof(out),&on,&rc,&pack)&&pack==88);
   }
+  assert(!report_heap_allocs && !report_heap_frees && !s_q_reserved);
  }
- puts("reports: captured STB date recovery, missing-second preservation, calendar/BCD validation, both dates retained across states, atomic rejection, opaque TLV preservation, Tag01/Tag0A lengths, 20-byte ASCII ICCID, battery, Tag11 heartbeat-only acceptance, malformed update atomicity PASS");return 0;}
+ puts("reports: captured STB date recovery, missing-second preservation, calendar/BCD validation, both dates retained across states, atomic rejection, opaque TLV preservation, Tag01/Tag0A lengths, 20-byte ASCII ICCID, battery, Tag11 heartbeat-only acceptance, malformed update atomicity, static-slot framing without heap PASS");return 0;}

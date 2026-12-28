@@ -327,6 +327,11 @@ static void rc_cat1_busy_orphan_watch(void)
 
 void rc_cat1_init(void)
 {
+    uint8_t  saved_pending_tlv      = s_pending_tlv;
+    uint8_t  saved_manual_check     = s_manual_tag01_pending;
+    uint16_t saved_pending_tlv_len  = s_pending_tlv_len;
+    uint32_t saved_pending_pack_idx = s_pending_pack_index;
+
     bat_adc_restart_window();
 	co_printf("[RC   ] CAT1 init start\r\n");
 
@@ -370,6 +375,16 @@ void rc_cat1_init(void)
 	USART1_CAT1_Init();
 	cat1_skt_udp_bind_recv_buf(s_cat1_tlv, (uint16_t)sizeof(s_cat1_tlv));
 	cat1_skt_udp_set_recv_allow(1u);
+
+	/*
+	 * 模组断电/深度睡眠期间 BLE 仍可能收齐 RC-TRANS 或人工检查请求；
+	 * 重新初始化不能丢弃这些待发数据。冷启动时静态变量为 0，显式断电
+	 * （rc_cat1_power_down）则已在断电前清理待发状态。
+	 */
+	s_pending_tlv        = saved_pending_tlv;
+	s_manual_tag01_pending = saved_manual_check;
+	s_pending_tlv_len    = saved_pending_tlv_len;
+	s_pending_pack_index = saved_pending_pack_idx;
 	co_printf("[RC   ] CAT1 init OK, boot delay %u ms\r\n", (unsigned)CAT1_MODEM_BOOT_DELAY_MS);
 }
 
@@ -1347,29 +1362,18 @@ void rc_cat1_power_down(void)
 
 /**
  * @brief  CAT1 模组上电：开 LTE_EN，完整走 rc_cat1_init() 初始化流程
- * @note   供 pm_standby_exit() 调用。包含 boot 延时 + UDP setup。
- *         保护断电期间 STB 通过 BLE 发来的 RC-TRANS（s_pending_tlv），
- *         避免被 rc_cat1_init() 内部的清零误清除。
+ * @note   供 pm_standby_exit()/主循环按需上电调用。包含 boot 延时 + UDP setup。
+ *         断电期间 STB 通过 BLE 发来的 RC-TRANS（s_pending_tlv）由
+ *         rc_cat1_init() 保留，上电后继续上传。
  */
 void rc_cat1_power_up(void)
 {
-	uint8_t  saved_pending_tlv      = s_pending_tlv;
-    uint8_t  saved_manual_check     = s_manual_tag01_pending;
-	uint16_t saved_pending_tlv_len  = s_pending_tlv_len;
-	uint32_t saved_pending_pack_idx = s_pending_pack_index;
-
 	co_printf("[RC   ] CAT1 power ON\r\n");
 	LTE_EN_ON();
 	rc_cat1_init();
-
-	/* rc_cat1_init() 内部把 s_pending_tlv 清零了，恢复之 */
-	s_pending_tlv       = saved_pending_tlv;
-    s_manual_tag01_pending = saved_manual_check;
-	s_pending_tlv_len   = saved_pending_tlv_len;
-	s_pending_pack_index = saved_pending_pack_idx;
-	if (saved_pending_tlv != 0u) {
+	if (s_pending_tlv != 0u) {
 		co_printf("[RC   ] CAT1 power ON: restored pending TLV pack=0x%08X\r\n",
-		          (unsigned)saved_pending_pack_idx);
+		          (unsigned)s_pending_pack_index);
 	}
 }
 

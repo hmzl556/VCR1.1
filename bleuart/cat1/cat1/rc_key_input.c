@@ -119,7 +119,14 @@ static void rc_key_input_tag10_flush(void)
             s_tag10_qfull_logged = 1u;
         }
     } else {
-        co_printf("[RC   ] Tag10 batch build fail, n=%u\r\n", (unsigned)n);
+        /* 组帧/堆分配失败：丢弃本批并只打一条日志。此前不清缓冲导致 poll 每 10ms
+         * 重试一次，串口刷出上千条 malloc fail / Tag10 build fail 且无法自恢复。 */
+        taskENTER_CRITICAL();
+        s_tag10_count = 0u;
+        s_tag10_first_ms = 0u;
+        taskEXIT_CRITICAL();
+        s_tag10_qfull_logged = 0u;
+        co_printf("[RC   ] Tag10 batch build fail, drop n=%u\r\n", (unsigned)n);
     }
 #endif /* RC_TAG10_SELF_REPORT_ENABLE */
 }

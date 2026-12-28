@@ -64,6 +64,11 @@ namespace VcrHexMerge
         public string OutputPath { get; set; }
         public long OutputFileLength { get; set; }
         public string Sha256 { get; set; }
+        public string BinOutputPath { get; set; }
+        public long BinFileLength { get; set; }
+        public string BinSha256 { get; set; }
+        public uint BinStartAddress { get; set; }
+        public uint BinEndAddress { get; set; }
         public int MergedDataBytes { get; set; }
         public int SegmentCount { get; set; }
         public List<AddressSegment> Segments { get; set; }
@@ -283,6 +288,11 @@ namespace VcrHexMerge
 
         public static MergeResult MergeFiles(string bootPath, string appPath, string outputPath)
         {
+            return MergeFiles(bootPath, appPath, outputPath, null);
+        }
+
+        public static MergeResult MergeFiles(string bootPath, string appPath, string outputPath, string binPath)
+        {
             if (string.IsNullOrEmpty(outputPath)) throw new MergeException("未指定输出文件路径。");
 
             HexImage boot = ReadHexFile(bootPath);
@@ -296,6 +306,18 @@ namespace VcrHexMerge
             if (Directory.Exists(fullOutput))
                 throw new MergeException("输出路径是一个文件夹，请指定 HEX 文件名。");
 
+            bool generateBin = !string.IsNullOrEmpty(binPath);
+            string fullBin = generateBin ? Path.GetFullPath(binPath) : null;
+            if (generateBin)
+            {
+                if (PathsEqual(fullOutput, fullBin))
+                    throw new MergeException("HEX 与 BIN 的输出路径不能相同，请分别指定 .hex 和 .bin 文件。");
+                if (PathsEqual(fullBin, bootPath) || PathsEqual(fullBin, appPath))
+                    throw new MergeException("BIN 输出文件不能覆盖输入文件，请更换输出路径。");
+                if (Directory.Exists(fullBin))
+                    throw new MergeException("BIN 输出路径是一个文件夹，请指定 BIN 文件名。");
+            }
+
             Dictionary<uint, byte> merged = new Dictionary<uint, byte>(boot.Data.Count + app.Data.Count);
             foreach (KeyValuePair<uint, byte> item in boot.Data) merged.Add(item.Key, item.Value);
             foreach (KeyValuePair<uint, byte> item in app.Data)
@@ -305,6 +327,11 @@ namespace VcrHexMerge
                         + item.Key.ToString("X8", CultureInfo.InvariantCulture) + "。");
                 merged.Add(item.Key, item.Value);
             }
+
+            byte[] binImage = null;
+            uint binStart = 0u;
+            uint binEnd = 0u;
+            if (generateBin) binImage = BuildBinaryImage(merged, out binStart, out binEnd);
 
             try
             {
@@ -330,6 +357,31 @@ namespace VcrHexMerge
                         + item.Key.ToString("X8", CultureInfo.InvariantCulture) + " 内容不一致。");
             }
 
+            if (generateBin)
+            {
+                try
+                {
+                    WriteBinaryFile(binImage, fullBin);
+                }
+                catch (MergeException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new MergeException("无法写入 BIN 输出文件：" + ex.Message);
+                }
+                byte[] checkBin = File.ReadAllBytes(fullBin);
+                if (checkBin.Length != binImage.Length)
+                    throw new MergeException("合并后 BIN 回读校验失败：文件长度不一致。");
+                for (int i = 0; i < binImage.Length; i++)
+                {
+                    if (checkBin[i] != binImage[i])
+                        throw new MergeException("合并后 BIN 回读校验失败：偏移 0x"
+                            + i.ToString("X8", CultureInfo.InvariantCulture) + " 内容不一致。");
+                }
+            }
+
             MergeResult result = new MergeResult();
             result.Boot = boot;
             result.App = app;
@@ -339,7 +391,37 @@ namespace VcrHexMerge
             result.SegmentCount = result.Segments.Count;
             result.OutputFileLength = new FileInfo(fullOutput).Length;
             result.Sha256 = ComputeSha256(fullOutput);
+            if (generateBin)
+            {
+                result.BinOutputPath = fullBin;
+                result.BinFileLength = new FileInfo(fullBin).Length;
+                result.BinSha256 = ComputeSha256(fullBin);
+                result.BinStartAddress = binStart;
+                result.BinEndAddress = binEnd;
+            }
             return result;
+        }
+
+        // BIN 从 0x01000000 连续排到最后一个有效字节，空隙按 Flash 擦除值 0xFF 填充。
+        public static byte[] BuildBinaryImage(Dictionary<uint, byte> data, out uint startAddress, out uint endAddress)
+        {
+            if (data == null || data.Count == 0) throw new MergeException("没有可生成 BIN 的数据。");
+            startAddress = FlashLayout.BootStart;
+            endAddress = startAddress;
+            foreach (uint address in data.Keys)
+            {
+                if (address < startAddress)
+                    throw new MergeException("地址 0x" + address.ToString("X8", CultureInfo.InvariantCulture)
+                        + " 低于 BIN 起始地址 0x01000000。");
+                if (address > endAddress) endAddress = address;
+            }
+            ulong length = (ulong)endAddress - (ulong)startAddress + 1UL;
+            if (length > (ulong)Int32.MaxValue) throw new MergeException("BIN 镜像过大。");
+            byte[] image = new byte[(int)length];
+            for (int i = 0; i < image.Length; i++) image[i] = 0xFF;
+            foreach (KeyValuePair<uint, byte> item in data)
+                image[(int)(item.Key - startAddress)] = item.Value;
+            return image;
         }
 
         public static List<AddressSegment> GetSegments(Dictionary<uint, byte> data)
@@ -378,6 +460,30 @@ namespace VcrHexMerge
             try
             {
                 File.WriteAllText(temp, text, new UTF8Encoding(false));
+                if (File.Exists(fullPath)) File.Replace(temp, fullPath, null);
+                else File.Move(temp, fullPath);
+            }
+            finally
+            {
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch { }
+                }
+            }
+        }
+
+        internal static void WriteBinaryFile(byte[] data, string path)
+        {
+            string fullPath = Path.GetFullPath(path);
+            string directory = Path.GetDirectoryName(fullPath);
+            if (string.IsNullOrEmpty(directory)) directory = ".";
+            if (!Directory.Exists(directory)) Directory.CreateDirectory(directory);
+
+            string temp = Path.Combine(directory, Path.GetFileName(fullPath) + "."
+                + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                File.WriteAllBytes(temp, data);
                 if (File.Exists(fullPath)) File.Replace(temp, fullPath, null);
                 else File.Move(temp, fullPath);
             }
@@ -534,6 +640,39 @@ namespace VcrHexMerge
                     if (back.ByteCount != 48) throw new Exception("readback byte count mismatch");
                     string first = File.ReadAllLines(outPath)[0];
                     if (first != ":020000040100F9") throw new Exception("unexpected first record: " + first);
+                });
+
+                run("paired BIN output", delegate
+                {
+                    string pairHex = Path.Combine(directory, "paired.hex");
+                    string pairBin = Path.Combine(directory, "paired.bin");
+                    MergeResult result = MergeFiles(bootPath, appPath, pairHex, pairBin);
+                    byte[] image = File.ReadAllBytes(pairBin);
+                    if (image.Length != 0x4020 || result.BinFileLength != image.Length)
+                        throw new Exception("wrong BIN length: " + image.Length);
+                    if (result.BinStartAddress != 0x01000000u || result.BinEndAddress != 0x0100401Fu)
+                        throw new Exception("wrong BIN address range");
+                    if (!string.Equals(result.BinOutputPath, Path.GetFullPath(pairBin), StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("wrong BIN output path");
+                    if (result.BinSha256 != ComputeSha256(pairBin) || result.Sha256 != ComputeSha256(pairHex))
+                        throw new Exception("wrong output SHA256");
+                    if (result.BinSha256.Length != 64 || result.MergedDataBytes != 48)
+                        throw new Exception("missing BIN SHA256 or wrong data count");
+                    for (int i = 0; i < 16; i++)
+                        if (image[i] != (byte)i) throw new Exception("boot byte mismatch at " + i);
+                    for (int i = 16; i < 0x4000; i++)
+                        if (image[i] != 0xFF) throw new Exception("gap is not 0xFF at " + i);
+                    for (int i = 0; i < 32; i++)
+                        if (image[0x4000 + i] != (byte)(0xA0 + (i & 0x0F)))
+                            throw new Exception("app byte mismatch at " + i);
+                });
+
+                run("BIN path conflicts", delegate
+                {
+                    string pairHex = Path.Combine(directory, "conflict.hex");
+                    ExpectError(delegate { MergeFiles(bootPath, appPath, pairHex, pairHex); }, "不能相同");
+                    ExpectError(delegate { MergeFiles(bootPath, appPath, pairHex, bootPath); }, "BIN 输出文件不能覆盖输入文件");
+                    ExpectError(delegate { MergeFiles(bootPath, appPath, pairHex, appPath); }, "BIN 输出文件不能覆盖输入文件");
                 });
 
                 run("checksum error", delegate

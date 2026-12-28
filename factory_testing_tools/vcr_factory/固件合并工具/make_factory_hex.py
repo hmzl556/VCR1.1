@@ -1,12 +1,14 @@
-"""Merge bootloader + APP1 Intel HEX files into one factory-programming HEX.
+"""Merge bootloader + APP1 Intel HEX files into one factory-programming HEX and BIN.
 
 The two images stay at their own flash addresses:
   boot.hex  -> 0x01000000..0x01003FFF  (16 KB bootloader partition)
   ble.hex   -> 0x01004000..0x0103AFFF  (220 KB APP1 partition)
 
+BIN is a linear image from 0x01000000 to the last data byte, gaps filled with 0xFF.
+
 Usage:
-  python tools\烧录组合工具\make_factory_hex.py
-  python tools\烧录组合工具\make_factory_hex.py --boot boot.hex --app ble.hex --out factory.hex
+  python make_factory_hex.py
+  python make_factory_hex.py --boot boot.hex --app ble.hex --out factory.hex --bin factory.bin
 """
 from pathlib import Path
 import argparse
@@ -111,6 +113,23 @@ def write_ihex(memory, path):
     Path(path).write_text('\n'.join(lines) + '\n', encoding='ascii')
 
 
+def write_bin(memory, path):
+    """Write linear BIN from BOOT_START through the last data byte, gaps as 0xFF."""
+    if not memory:
+        raise ValueError('no data for BIN output')
+    if min(memory) < BOOT_START:
+        raise ValueError(f'address below BIN start 0x{BOOT_START:08X}')
+    image = bytearray([0xFF]) * (max(memory) - BOOT_START + 1)
+    for address, value in memory.items():
+        image[address - BOOT_START] = value
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(image)
+    if out.read_bytes() != image:
+        raise AssertionError('BIN readback mismatch')
+    return out
+
+
 def find_project_root(start):
     for candidate in (start, *start.parents):
         if (candidate / 'bleuart').is_dir() and (candidate / '引导程序-bootloader-新').is_dir():
@@ -124,7 +143,10 @@ def main():
     parser.add_argument('--boot', default=str(root / DEFAULT_BOOT))
     parser.add_argument('--app', default=str(root / DEFAULT_APP))
     parser.add_argument('--out', default=str(root / DEFAULT_OUT))
+    parser.add_argument('--bin', dest='bin_out', default=None,
+                        help='BIN output path (default: same basename as --out with .bin extension)')
     args = parser.parse_args()
+    bin_out = Path(args.bin_out) if args.bin_out else Path(args.out).with_suffix('.bin')
 
     boot = read_ihex(args.boot)
     app = read_ihex(args.app)
@@ -142,15 +164,20 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     write_ihex(merged, out)
 
+    if bin_out.resolve() in ({Path(args.boot).resolve(), Path(args.app).resolve(), out.resolve()}):
+        raise ValueError('BIN output path must differ from input files and HEX output')
     check = read_ihex(out)
     if check != merged:
         raise AssertionError('merged HEX readback mismatch')
+    write_bin(merged, bin_out)
     digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    bin_digest = hashlib.sha256(bin_out.read_bytes()).hexdigest()
     print(f'bootloader: 0x{min(boot):08X}..0x{max(boot):08X}  ({len(boot)} bytes)')
     print(f'APP1:       0x{min(app):08X}..0x{max(app):08X}  ({len(app)} bytes)')
     print(f'merged:     {len(merged)} data bytes, {len(ranges_of(merged))} segments')
-    print(f'output:     {out}')
-    print(f'sha256:     {digest}')
+    print(f'output HEX: {out}  sha256={digest}')
+    print(f'output BIN: {bin_out}  0x{BOOT_START:08X}..0x{max(merged):08X}  '
+          f'{bin_out.stat().st_size} bytes  sha256={bin_digest}')
 
 
 if __name__ == '__main__':

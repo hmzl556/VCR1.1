@@ -10,7 +10,8 @@ namespace VcrFactory {
     internal sealed partial class MainForm {
         internal const int RssiTest = 12;
         internal const int ChipIdTest = 13;
-        internal static readonly int[] TestProjects = {ChipIdTest, 2, 3, 4, 6, 7, 5, 11, 8, RssiTest};
+        internal const int IrRecvTest = 14;
+        internal static readonly int[] TestProjects = {ChipIdTest, 2, 3, 4, 6, 7, 5, IrRecvTest, 8, RssiTest};
         readonly ComboBox testMode = new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList, Dock=DockStyle.Fill, AccessibleName="测试模式"};
         int activeMode=1;
         readonly CheckedListBox enabledTests = new CheckedListBox();
@@ -32,12 +33,12 @@ namespace VcrFactory {
                 case 2: return "固件版本";
                 case 3: return "29 键";
                 case 4: return "电池电压 (mV)";
-                case 5: return "红外 K1 (NEC)";
+                case 5: return "红外发送 (NEC 38k + RC6 36k)";
                 case 6: return "CAT1 UART";
                 case 7: return "SIM ICCID";
                 case ChipIdTest: return "芯片 ChipID";
                 case 8: return "MIC 1 kHz 测试";
-                case 11: return "红外 K2 (RC6)";
+                case IrRecvTest: return "红外接收 (NEC 38k + RC6 36k)";
                 case RssiTest: return "BLE RSSI 射频强度";
                 default: throw new ArgumentOutOfRangeException("op");
             }
@@ -56,6 +57,32 @@ namespace VcrFactory {
         internal static Form CreateDisconnectNotice() {
             return CreateFactoryConfirmation("关闭厂测工具","确认关闭后，软件会停止扫描、断开遥控器连接，然后退出。",
                 "确认关闭","取消");
+        }
+
+        internal static Form CreateMessageNotice(string title,string message) {
+            var dialogFont=new Font(UiFontFamily,12F);
+            var dialog=new Form {
+                Text=title, Font=dialogFont,
+                AutoScaleDimensions=new SizeF(96,96), AutoScaleMode=AutoScaleMode.Dpi,
+                ClientSize=new Size(360,148), StartPosition=FormStartPosition.CenterParent,
+                FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false,
+                ShowInTaskbar=false, ShowIcon=false
+            };
+            dialog.Disposed+=delegate {dialogFont.Dispose();};
+            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Padding=new Padding(22,14,22,14)};
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute,52));
+            var text=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Text=message};
+            var actions=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
+            var ok=new Button {Text="确定",DialogResult=DialogResult.OK,Size=new Size(104,40),TabIndex=0};
+            actions.Controls.Add(ok);
+            layout.Controls.Add(text,0,0);
+            layout.Controls.Add(actions,0,1);
+            dialog.Controls.Add(layout);
+            dialog.AcceptButton=ok;
+            dialog.CancelButton=ok;
+            dialog.ActiveControl=ok;
+            return dialog;
         }
 
         static Form CreateFactoryConfirmation(string title,string message,string confirmText,string cancelText) {

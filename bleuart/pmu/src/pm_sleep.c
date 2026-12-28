@@ -26,12 +26,14 @@
 #include "cs_core.h"    /* cs_schedule() — br_sleep 返回后服务栈事件 */
 #include "gap.h"        /* peer_t */
 #include "ble_gap.h"    /* ble_gap_get_peer() */
+#include "ble_rc_svc.h" /* ble_rc_svc_pending_unpair() — a083 唤醒休眠 */
 #include "irc.h"
 #include "userhard.h"   /* CLRLED1, CLRLED2, SETLED1                 */
 #include "iwdg.h"       /* IWDG_ReloadKey()                          */
 #include "cat1_skt_udp.h" /* cat1_sleep_prepare, cat1_sleep_wakeup     */
 #include "cat1_usart1.h"  /* USART1_CAT1_RxFlush after sleep            */
 #include "app_audio_pcm.h" /* Audio_Pcm_HardwareShutdown                */
+#include "bat_adc.h"       /* bat_charge_poll() — 充电状态与 LED（宏=0 时为空操作） */
 #include "task_keyscan.h"  /* key_receive — 按键唤醒判断                 */
 #include "app_keyscan.h"
 #include "keyscan.h"      /* KEYSCAN_InfoClear / KEYSCAN_ClearInterrupt */
@@ -64,14 +66,28 @@ static void pm_sleep_wake_timer_cb(uint8_t ev, void *arg)
     if (ev == s_sleep_alarm_generation) s_sleep_wake_tid = BR_TIMER_INVALID_HANDLER;
 }
 
-/** 每次醒来后调用: 删旧条目, 重新布防下一个 10s */
+static uint32_t pm_sleep_wake_timer_period(void)
+{
+    if (bat_charge_debounce_pending() != 0u) return 50u;
+    if (bat_charge_full_timer_active() != 0u) return 1000u;
+    return 10000u;
+}
+
+static uint8_t pm_sleep_wake_timer_needed(void)
+{
+    return (heartbeat_enabled() != 0u || bat_charge_full_timer_active() != 0u ||
+            bat_charge_debounce_pending() != 0u) ? 1u : 0u;
+}
+
+/** 每次醒来后调用: 删旧条目, 重新布防; CHRG 去抖 50ms, 满电蓝灯 1s, 心跳 10s */
 static void pm_sleep_wake_timer_rearm(void)
 {
     if (s_sleep_wake_tid != BR_TIMER_INVALID_HANDLER) {
         (void)sdk_timer_del(s_sleep_wake_tid);
         s_sleep_wake_tid = BR_TIMER_INVALID_HANDLER;
     }
-    s_sleep_wake_tid = sdk_timer_add(10000u, ++s_sleep_alarm_generation, pm_sleep_wake_timer_cb, NULL);
+    s_sleep_wake_tid = sdk_timer_add(pm_sleep_wake_timer_period(), ++s_sleep_alarm_generation,
+                                     pm_sleep_wake_timer_cb, NULL);
 }
 
 /*===========================================================================
@@ -147,6 +163,7 @@ static void pm_peripherals_sleep_shutdown(void)
  */
 static void pm_peripherals_sleep_restore(void)
 {
+    bat_charge_gpio_init();
     irc_init();
 }
 
@@ -227,10 +244,10 @@ uint8_t pm_sleep_enter(void)
     sdk_timer_pause();
 
     /*
-     * ★ 保底唤醒定时器: 10s 周期, 由循环内 pm_sleep_wake_timer_rearm
-     * 续期 (删旧加新)。仅心跳开启时布防。
+     * ★ 保底唤醒定时器: CHRG 边沿后 50ms 去抖；满电蓝灯 1s 粒度保证
+     *   2 分钟到点熄灭；其余心跳开启时 10s 周期。
      */
-    if (heartbeat_enabled() != 0u) {
+    if (pm_sleep_wake_timer_needed() != 0u) {
         pm_sleep_wake_timer_rearm();
     }
 
@@ -259,10 +276,16 @@ uint8_t pm_sleep_enter(void)
     for (;;) {
         IWDG_ReloadKey();
         (void)app_now_ms();   /* 推进 32 位时基：心跳关闭时本循环也要把 SDK 28 位回绕折进时基 */
+        bat_charge_poll();    /* 充电中保持红灯，满电蓝灯按 2 分钟窗口熄灭 */
         if (key_receive != 0u || app_keyscan_any_pressed() || heartbeat_due() != 0u) break;
         br_sleep();
         cs_schedule();
         ble_gap_process_disconnect_pending();
+        bat_charge_poll();
+        if (ble_rc_svc_pending_unpair() != 0u) {
+            /* a083 写 1：退出休眠回主循环执行解配（清绑定/断开连接） */
+            break;
+        }
         if (key_receive != 0u || app_keyscan_any_pressed() || EXTI_GetITStatus(EXTI_LINE13) == SET) {
             break;
         }
@@ -272,7 +295,9 @@ uint8_t pm_sleep_enter(void)
             break;
         }
         /* 续期保底唤醒定时器 (删旧加新, 避开回调内续期的链断问题) */
-        if(heartbeat_enabled())pm_sleep_wake_timer_rearm();
+        if (pm_sleep_wake_timer_needed() != 0u) {
+            pm_sleep_wake_timer_rearm();
+        }
         pm_clear_pending_wake_irqs();
     }
     g_pm_sleeping = false;

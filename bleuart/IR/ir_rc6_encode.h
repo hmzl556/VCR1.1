@@ -13,5 +13,4 @@
 
 uint8_t ir_rc6_encode(uint32_t frame, uint16_t *segments, uint8_t capacity);
 uint32_t ir_rc6_gehua_frame(uint8_t command, bool toggle);
-bool ir_rc6_gehua_command(uint8_t physical_key, uint8_t *command);
 #endif

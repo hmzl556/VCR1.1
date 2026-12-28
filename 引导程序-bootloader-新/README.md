@@ -248,18 +248,18 @@ Flash 里 **Boot 和 APP 地址不同**。日常开发/返修可以按地址分�
 |------|------|----------|------|
 | **1** | `boot.hex` | **`0x01000000`** | 先烧 Bootloader |
 | **2** | `ble.hex`（APP 编译产物） | **`0x01004000`** | 再烧用户程序 |
-| 工厂一次烧录 | `artifacts/factory/VCR1_factory_220K.hex` | 地址由 hex 自带 | Boot @ `0x01000000` + APP1 @ `0x01004000` |
+| 工厂一次烧录 | `artifacts/factory/VCR1_factory_220K.hex`（同时生成同名 `.bin`） | HEX 地址由记录自带；BIN 装载地址 `0x01000000` | Boot @ `0x01000000` + APP1 @ `0x01004000` |
 
 ### 工厂新板一次烧录（推荐）
 
 1. 分别编译 Bootloader 和 APP，得到 `boot.hex` 与 `ble.hex`。
-2. 打开 `factory_testing_tools\vcr_factory\烧录组合工具\VCR固件合并工具.exe`，确认自动填入的两个 HEX 和输出路径，点击「合并并生成 HEX」。合并成功后如需保存到其他文件夹，点「另存为…」选择新位置即可。也可以把 HEX 文件拖到对应输入框，或使用命令行脚本：
+2. 打开 `factory_testing_tools\vcr_factory\固件合并工具\VCR固件合并工具.exe`，确认自动填入的两个 HEX 和两个输出路径（「合并后的 HEX」「合并后的 BIN」），点击「合并并生成 HEX + BIN」。标题括号内为构建版本 `yyyyMMddHHmm`。合并成功后如需保存到其他文件夹，点 HEX 行「另存为…」选择新位置，HEX 与对应 BIN 会一起另存；BIN 行也可单独指定路径。也可以把 HEX 文件拖到对应输入框，或使用命令行脚本：
 
    ```
-   python factory_testing_tools\vcr_factory\烧录组合工具\make_factory_hex.py
+   python factory_testing_tools\vcr_factory\固件合并工具\make_factory_hex.py
    ```
 
-   生成 `artifacts/factory/VCR1_factory_220K.hex`。合并时保留两个镜像自己的地址：Boot 段 `0x01000000..0x01003FFF`，APP1 段 `0x01004000..0x0103AFFF`。工具会校验 HEX 校验和、地址范围与段重叠，并回读比对合并结果。
+   同时生成 `artifacts/factory/VCR1_factory_220K.hex` 和 `artifacts/factory/VCR1_factory_220K.bin`。HEX 保留两个镜像自己的地址：Boot 段 `0x01000000..0x01003FFF`，APP1 段 `0x01004000..0x0103AFFF`；BIN 从 `0x01000000` 连续到镜像最后一个有效字节，地址空洞填 `0xFF`。工具会校验 HEX 校验和、地址范围与段重叠，并分别回读比对 HEX、BIN 合并结果。
 3. 工厂烧录工具选择这个合并 hex，执行一次 **全片擦除 + 编程 + 校验**。
 4. 合并镜像只包含 Boot 和 APP1，APP2 及后续数据分区保持擦除态（0xFF）。上电后 OTA 标志无效，Boot 直接跳转 APP1，首次启动无需再次下载。
 5. 若产线需要写入认证密钥（`0x0107D000`）等设备数据，必须在本次全擦烧录**之后**由产测工具写入，否则会被全擦清掉。

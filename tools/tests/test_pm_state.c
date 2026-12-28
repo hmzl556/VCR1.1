@@ -7,6 +7,8 @@ static peer_t conn_peer;
 void pm_conn_params_set_working(void){assert(0);}
 void pm_conn_params_set_standby(void){++standby_params;}
 void ble_gap_schedule_working_restore(void){++working_restores;}
+static bool app_connect_active;
+bool ble_gap_app_connect_active(void){return app_connect_active;}
 volatile bool g_pairing_active;
 volatile uint8_t g_audio_pcm_enabled;
 uint8_t peer_bonded_count(void){return bonds;}
@@ -76,6 +78,12 @@ int main(void){
  /* 从 WORKING 直接休眠才请求待机参数，保持连接唤醒后延时恢复工作参数。 */
  pm_state_transition(PM_STATE_SLEEP);
  assert(sleeps==3&&standby_params==1&&working_restores==2&&pm_state_get()==PM_STATE_WORKING);
+ /* APP 只连接模式：触发时主动断掉 STB 链路，旧绑定仍在也不能切回连态；手机断开后
+  * 真实 ble_gap_disconnected() 已先清 app 标志，再通知 PM 才按绑定回连。 */
+ app_connect_active=true;pm_notify_disconnected();assert(pm_state_get()==PM_STATE_PAIRING);
+ app_connect_active=false;pm_notify_connected();assert(pm_state_get()==PM_STATE_WORKING);
+ pm_notify_disconnected();assert(pm_state_get()==PM_STATE_RECONNECTING);
+ pm_notify_connected();assert(pm_state_get()==PM_STATE_WORKING);
  puts("PM: SILENT/bond sync, IR/OTA/UPG/voice hard guards, CAT1 soft guard bounded then allowed, "
       "window reset, standby exit before sleep, retained-connection wake (skip duplicate standby, delayed working restore), retained-stack reconnect PASS");
  return 0;}

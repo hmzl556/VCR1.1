@@ -15,6 +15,7 @@
 #include "etv.c"
 #include "ir_dl.c"
 #include "ble_key_file.c"
+#include "actual_hid_map.h"
 
 /* ---------------- 桩：时间 ---------------- */
 static uint32_t s_now;
@@ -66,6 +67,7 @@ void task_keyscan_note_irtv_download(void) { ++task_keyscan_irtv_note_stub; }
 /* ---------------- 桩：Flash（覆盖层 A/B + 升级标志扇区用真数组模拟，其余地址返回 0xFF） ---------------- */
 static uint8_t s_keystore[2][4096];
 static uint8_t s_flagsec[4096];
+static uint8_t s_ctrlsec[FLASH_CTRL_CFG_SIZE];
 
 /* >0：接下来的 N 次读返回全 0（模拟写失败/磨损扇区） */
 static int s_fail_read_after_write;
@@ -87,6 +89,10 @@ static int ks_map(uint32_t addr, uint32_t len)
         && (addr + len) <= (FLASH_UPG_FLAG_START + sizeof(s_flagsec))) {
         return 2;
     }
+    if (addr >= FLASH_CTRL_CFG_START
+        && (addr + len) <= (FLASH_CTRL_CFG_START + sizeof(s_ctrlsec))) {
+        return 3;
+    }
     return -1;
 }
 
@@ -99,9 +105,12 @@ static void ks_region(int idx, uint32_t *base, uint8_t **data)
     } else if (idx == 1) {
         *base = FLASH_KEYSTORE_A_START + sizeof(s_keystore[0]);
         *data = s_keystore[1];
-    } else {
+    } else if (idx == 2) {
         *base = FLASH_UPG_FLAG_START;
         *data = s_flagsec;
+    } else {
+        *base = FLASH_CTRL_CFG_START;
+        *data = s_ctrlsec;
     }
 }
 
@@ -162,6 +171,13 @@ static ir_raw_t s_dl_wave;
 static unsigned s_dl_sent;
 static uint8_t  s_dl_duty;     /* 最后一次发送的载波占空比百分比 */
 static bool s_dl_ok = true;
+bool ir_rc6_send_wave_owned(ir_raw_t *w, bool repeat, uint8_t duty_percent);
+bool ir_rc6_send_wave_owned(ir_raw_t *w, bool repeat, uint8_t duty_percent)
+{
+    bool ok = ir_rc6_send_wave(w, repeat, duty_percent);
+    if (ok) free(w);
+    return ok;
+}
 bool ir_rc6_send_wave(const ir_raw_t *w, bool repeat, uint8_t duty_percent)
 {
     (void)repeat;
@@ -780,6 +796,8 @@ static void etv_real_case(void)
     /* 端到端：物理键 KEY1（电视电源）→ 序号 1 → key_id 26 → 发码 */
     assert(ir_dl_available(1u, true));
     assert(ir_dl_available(3u, true));               /* K3 确定 → 序号 5 → 23 */
+    assert(ir_dl_available(12u, true));              /* K12 电视机业务 → 序号 3 有键值 */
+    assert(ir_dl_available(23u, true));              /* K23 直播业务 → 序号 2 有键值 */
     s_dl_sent = 0u;
     assert(ir_dl_send(1u, true));
     assert(s_dl_sent == 1u);
@@ -886,8 +904,9 @@ static void irstb_real_case(void)
     assert(etv_find_key(&f, 166u, &k));
     assert(k.value[2] == 0x85u && k.value[3] == 0x7Au);
 
-    /* 端到端：普通键 KEY12 走 irstb，波形与 irtv 等效 */
+    /* 端到端：普通键 KEY12 走 irstb，波形与 irtv 等效；K23 直播业务也在样本中 */
     assert(ir_dl_available(12u, false));
+    assert(ir_dl_available(23u, false));
     s_dl_sent = 0u;
     assert(ir_dl_send(12u, false));
     assert(s_dl_sent == 1u);
@@ -956,10 +975,15 @@ static void blestb_real_case(void)
 {
     bledl_t d;
     ble_hid_ent_t e;
+    uint16_t usage;
+    bool is_consumer;
 
     /* 没下载前应干净地返回 false，不能读越界 */
     assert(ble_key_file_available() == false);
     assert(ble_key_file_lookup(1u, &e) == false);
+    /* 默认蓝牙回退：回看 K11 按 GY/T 407 表 B.1 规范值 0x91（键盘页，不是旧歌华私有 0x41） */
+    assert(hid_kbd_map_key_to_usage(11u, &usage, &is_consumer));
+    assert(usage == 0x0091u && !is_consumer);
 
     store_blob(UPG_ST_BLESTB, real_blestb, sizeof(real_blestb));
     assert(ble_key_file_available());
@@ -1020,9 +1044,11 @@ static void blestb_real_case(void)
     assert(e.page == 0x07u && e.usage == 0x004Bu);
     assert(ble_key_file_lookup_phys(13u, &e));         /* K13 主页 -> 序号4 */
     assert(e.page == 0x0Cu && e.usage == 0x0223u);
-    /* K11 回看 -> 序号20，该型号 fc2hid 里没有 -> 必须回退（这里查不到） */
+    /* K11 回看 -> 序号20，该型号 fc2hid 里没有 -> 文件查不到，发送层回退规范默认 0x91 */
     assert(ir_dl_key_no(11u) == 20u);
     assert(ble_key_file_lookup_phys(11u, &e) == false);
+    assert(hid_kbd_map_key_to_usage(11u, &usage, &is_consumer));
+    assert(usage == 0x0091u && !is_consumer);
     /* 新增键：K14 静音 -> 序号16；数字走表 B.1 序号21~30 */
     assert(ir_dl_key_no(14u) == 16u);
     assert(ble_key_file_lookup_phys(14u, &e));
@@ -1667,6 +1693,26 @@ int main(void)
 
     /* ================= P4.1：真实 blestb 解析 ================= */
     blestb_real_case();
+
+    /* 12) 0x22 控制目标独立下发：回 FA 22 00 后立即收尾会话，
+     *     否则 APP 仍连接时 upg_session_busy() 会挡住按键红外。 */
+    {
+        uint8_t cfg[5];
+        s_peer_connected = 1;
+        s_cccd_on = 1u;
+        s_adv_restart = 0u;
+        s_cap_n = 0u;
+        task_keyscan_ctrl_target_stub = 0u;
+        cfg[0] = 0xF9u; cfg[1] = 0x22u; cfg[2] = 0x01u;
+        cfg[3] = 0x01u; cfg[4] = 0x02u;
+        deliver(cfg, 5u);
+        assert(upg_session_busy() == true);
+        upg_proto_poll();
+        assert(s_cap_n == 1u && s_cap[0][0] == 0xFAu &&
+               s_cap[0][1] == 0x22u && s_cap[0][2] == 0x00u);
+        assert(task_keyscan_ctrl_target_stub == 2u);
+        assert(upg_session_busy() == false);
+    }
 
     /* ================= P3.2：PW/BP 波形 ================= */
     encode_case();

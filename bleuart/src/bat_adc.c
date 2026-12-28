@@ -4,6 +4,8 @@
 #include "br1601x.h"
 #include "rcc.h"
 #include "gpio.h"
+#include "exti.h"
+#include "misc.h"
 #include "adc.h"
 #include "co_printf.h"
 #include "gmem.h"
@@ -44,12 +46,20 @@
 #define BAT_RETRY_MS          1000U
 #define BAT_GROUP_COUNT       3U
 
+/* Charging indicator (PB0/CHRG only, blue LED used for full). */
+#define BAT_CHARGE_FULL_MV       4150U
+#define BAT_CHARGE_DEBOUNCE_MS   40U
+#define BAT_CHARGE_FULL_SHOW_MS  120000U
+
 static uint8_t s_bat_level_display = 100U;
 static uint16_t s_bat_ema_q8;
 static uint16_t s_group_mv[BAT_GROUP_COUNT];
 static uint32_t s_power_ms, s_quiet_ms, s_group_ms, s_last_update_ms;
 static uint8_t s_lte_seen, s_quiet_valid, s_group_count, s_retry_pending;
 static uint8_t s_bat_valid;
+static uint16_t s_bat_mv;
+static uint8_t s_bat_sample_seq;
+static uint8_t s_bat_sample_request;
 
 /**
  * @brief  将 PB6 配置为模拟输入（ADC CH5）
@@ -139,6 +149,23 @@ uint8_t bat_get_level_percent(void)
     return bat_get_cached_level();
 }
 
+uint8_t bat_get_cached_mv(uint16_t *mv)
+{
+    if (s_bat_valid == 0U) return 0U;
+    if (mv != 0) *mv = s_bat_mv;
+    return 1U;
+}
+
+uint8_t bat_get_sample_seq(void)
+{
+    return s_bat_sample_seq;
+}
+
+void bat_adc_request_sample(void)
+{
+    s_bat_sample_request = 1U;
+}
+
 /* 低电判定：直接用缓存百分比，避免为了省电再触一次 ADC。
  * 3.45~4.15V 线性映射下 20% 对应 3590mV、0% 对应 3450mV。
  * 首次采样完成前返回 0，避免开机把未知电量误报成低电。 */
@@ -219,6 +246,9 @@ static void bat_publish(uint16_t mv, uint32_t now)
             s_bat_level_display = rounded;
     }
     s_last_update_ms = now;
+    s_bat_mv = mv;
+    ++s_bat_sample_seq;
+    s_bat_sample_request = 0U;
     co_printf("[BAT  ] vbat=%umV raw=%u%% ema=%u.%u%% disp=%u%%\r\n",
               (unsigned)mv, (unsigned)((target + BAT_Q / 2U) / BAT_Q),
               (unsigned)(s_bat_ema_q8 / BAT_Q),
@@ -254,7 +284,7 @@ void bat_adc_poll(void)
     }
     if (now - s_power_ms < BAT_POWER_SETTLE_MS || now - s_quiet_ms < BAT_QUIET_MS)
         return;
-    if (s_bat_valid && now - s_last_update_ms < BAT_UPDATE_MS) return;
+    if (s_bat_valid && !s_bat_sample_request && now - s_last_update_ms < BAT_UPDATE_MS) return;
     if (s_retry_pending && now - s_group_ms < BAT_RETRY_MS) return;
     if (s_group_count && now - s_group_ms < BAT_GROUP_GAP_MS) return;
     s_group_ms = now;
@@ -272,3 +302,182 @@ void bat_adc_poll(void)
     s_group_count = 0U;
     bat_publish(middle, now);
 }
+
+/* BEGIN: charge indicator (PB0/CHRG only) */
+#if BAT_CHARGE_INDICATOR_ENABLE
+static uint8_t s_chg_state = BAT_CHARGE_IDLE;
+static uint8_t s_chg_have;
+static uint8_t s_chg_raw_low;
+static uint8_t s_chg_stable_low;
+static uint32_t s_chg_raw_ms;
+static uint8_t s_chg_verify_seq;
+static uint32_t s_chg_full_ms;
+
+/* PB0 is the only charger input: TP4056 CHRG is open-drain. External pull-up
+ * is absent, so the MCU pull-up is mandatory. Never drive PB0 as an output. */
+void bat_charge_gpio_init(void)
+{
+    GPIO_InitType gpio;
+
+    RCC_EnableAPB2PeriphClk(RCC_APB2_PERIPH_GPIOB, ENABLE);
+    GPIO_InitStruct(&gpio);
+    gpio.Pin = GPIO_PIN_0;
+    gpio.GPIO_Mode = GPIO_MODE_INPUT;
+    gpio.GPIO_Pull = GPIO_PULL_UP;
+    GPIO_InitPeripheral(GPIOB, &gpio);
+}
+
+void bat_charge_init(void)
+{
+    EXTI_InitType exti;
+    NVIC_InitType nvic;
+
+    bat_charge_gpio_init();
+    RCC_EnableAPB2PeriphClk(RCC_APB2_PERIPH_AFIO, ENABLE);
+    GPIO_ConfigEXTILine(GPIOB_PORT_SOURCE, GPIO_PIN_SOURCE0);
+    EXTI_InitStruct(&exti);
+    exti.EXTI_Line = EXTI_LINE0;
+    exti.EXTI_Mode = EXTI_Mode_Interrupt;
+    exti.EXTI_Trigger = EXTI_Trigger_Rising_Falling;
+    exti.EXTI_LineCmd = ENABLE;
+    EXTI_InitPeripheral(&exti);
+    EXTI_ClrITPendBit(EXTI_LINE0);
+    nvic.NVIC_IRQChannel = EXTI0_1_IRQn;
+    nvic.NVIC_IRQChannelPriority = 2;
+    nvic.NVIC_IRQChannelCmd = ENABLE;
+    NVIC_Init(&nvic);
+
+    s_chg_state = BAT_CHARGE_IDLE;
+    s_chg_have = 0U;
+    s_chg_raw_low = 0U;
+    s_chg_stable_low = 0U;
+    s_chg_raw_ms = 0U;
+    s_chg_verify_seq = 0U;
+    s_chg_full_ms = 0U;
+    app_led_override_clear();
+}
+
+/* PB0 edge only wakes the sleep loop; bat_charge_poll() reads and debounces it. */
+void EXTI0_1_IRQHandler(void)
+{
+    if (EXTI_GetITStatus(EXTI_LINE0) != RESET) {
+        EXTI_ClrITPendBit(EXTI_LINE0);
+    }
+}
+
+static void bat_charge_start(uint32_t now)
+{
+    s_chg_state = BAT_CHARGE_CHARGING;
+    s_chg_full_ms = 0U;
+    app_led_override_set(APP_LED_OVERRIDE_RED);
+    co_printf("[CHG ] charging, red steady\r\n");
+}
+
+static void bat_charge_finish_charging(void)
+{
+    bat_adc_request_sample();
+    s_chg_verify_seq = bat_get_sample_seq();
+    s_chg_state = BAT_CHARGE_CHECKING;
+    app_led_override_clear();
+    co_printf("[CHG ] charge ended, wait fresh battery voltage\r\n");
+}
+
+static void bat_charge_confirm_full(uint32_t now)
+{
+    uint16_t mv = 0U;
+
+    if (!bat_get_cached_mv(&mv)) {
+        /* Keep CHECKING until a valid post-charge sample arrives. */
+        return;
+    }
+    if (mv >= BAT_CHARGE_FULL_MV) {
+        s_chg_state = BAT_CHARGE_FULL;
+        s_chg_full_ms = now;
+        app_led_override_set(APP_LED_OVERRIDE_BLUE);
+        co_printf("[CHG ] full vbat=%umV, blue steady %u ms\r\n",
+                  (unsigned)mv, (unsigned)BAT_CHARGE_FULL_SHOW_MS);
+    } else {
+        s_chg_state = BAT_CHARGE_IDLE;
+        app_led_override_clear();
+        co_printf("[CHG ] charge ended not full vbat=%umV\r\n", (unsigned)mv);
+    }
+}
+
+void bat_charge_poll(void)
+{
+    uint32_t now = app_now_ms();
+    uint8_t low = (GPIO_ReadInputDataBit(GPIOB, GPIO_PIN_0) == 0U) ? 1U : 0U;
+
+    if (!s_chg_have) {
+        s_chg_have = 1U;
+        s_chg_raw_low = low;
+        s_chg_raw_ms = now;
+    } else if (low != s_chg_raw_low) {
+        s_chg_raw_low = low;
+        s_chg_raw_ms = now;
+    }
+    if (s_chg_stable_low != s_chg_raw_low &&
+        (uint32_t)(now - s_chg_raw_ms) >= BAT_CHARGE_DEBOUNCE_MS) {
+        s_chg_stable_low = s_chg_raw_low;
+        if (s_chg_stable_low) {
+            bat_charge_start(now);
+        } else if (s_chg_state == BAT_CHARGE_CHARGING) {
+            bat_charge_finish_charging();
+        }
+    }
+
+    if (s_chg_state == BAT_CHARGE_CHECKING) {
+        if (bat_get_sample_seq() != s_chg_verify_seq) {
+            bat_charge_confirm_full(now);
+        }
+    } else if (s_chg_state == BAT_CHARGE_FULL &&
+               (uint32_t)(now - s_chg_full_ms) >= BAT_CHARGE_FULL_SHOW_MS) {
+        s_chg_state = BAT_CHARGE_IDLE;
+        app_led_override_clear();
+        co_printf("[CHG ] full display timeout, blue off\r\n");
+    }
+}
+
+uint8_t bat_charge_state(void)
+{
+    return s_chg_state;
+}
+
+uint8_t bat_charge_active(void)
+{
+    return (s_chg_state != BAT_CHARGE_IDLE) ? 1U : 0U;
+}
+
+uint8_t bat_charge_full_timer_active(void)
+{
+    return (s_chg_state == BAT_CHARGE_FULL) ? 1U : 0U;
+}
+
+uint8_t bat_charge_debounce_pending(void)
+{
+    return (s_chg_have != 0U && s_chg_raw_low != s_chg_stable_low) ? 1U : 0U;
+}
+#else
+/* 充电指示暂时关闭（BAT_CHARGE_INDICATOR_ENABLE=0）：所有入口空操作/返回空闲，
+ * 不配置 PB0/EXTI、不操作 LED、不请求电池采样，低电告警不被抑制。 */
+void bat_charge_gpio_init(void) { }
+void bat_charge_init(void) { }
+void bat_charge_poll(void) { }
+uint8_t bat_charge_state(void)
+{
+    return (uint8_t)BAT_CHARGE_IDLE;
+}
+uint8_t bat_charge_active(void)
+{
+    return 0U;
+}
+uint8_t bat_charge_full_timer_active(void)
+{
+    return 0U;
+}
+uint8_t bat_charge_debounce_pending(void)
+{
+    return 0U;
+}
+#endif
+/* END: charge indicator (PB0/CHRG only) */

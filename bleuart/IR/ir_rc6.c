@@ -162,11 +162,11 @@ static uint16_t duty_high(uint16_t period,uint8_t pct)
     if(h>=period)h=period-1u;   /* CCR 必须小于 Period，否则输出恒高 */
     return (uint16_t)h;
 }
-bool ir_rc6_send_wave(const ir_raw_t *wave,bool repeat,uint8_t duty_percent)
+static bool rc6_send_wave_take(ir_raw_t *wave,bool repeat,uint8_t duty_percent)
 {
     uint32_t duration=0;unsigned i;
     if(ir_rc6_is_busy() || ir_learn_is_active() || irc_is_busy() || !wave || !ir_raw_valid(wave))return false;
-    s_wave=app_heap_alloc(sizeof(*s_wave));if(!s_wave)return false;*s_wave=*wave;
+    s_wave=wave;
 #if IR_LEARN_NEC_REPEAT_CODE
     if(repeat && wave->kind==IR_NEC_KIND){s_wave->count=3;s_wave->widths[0]=9000;s_wave->widths[1]=2250;s_wave->widths[2]=562;}
 #else
@@ -176,5 +176,20 @@ bool ir_rc6_send_wave(const ir_raw_t *wave,bool repeat,uint8_t duty_percent)
     for(i=0;i<s_length;++i)duration+=s_wave->widths[i];
     s_timeout_ms=(duration+999u)/1000u+30u;
     if(start_wave())return true;
-    app_heap_free(s_wave);s_wave=0;return false;
+    s_wave=0;return false;
+}
+bool ir_rc6_send_wave_owned(ir_raw_t *wave,bool repeat,uint8_t duty_percent)
+{
+    return rc6_send_wave_take(wave,repeat,duty_percent);
+}
+bool ir_rc6_send_wave(const ir_raw_t *wave,bool repeat,uint8_t duty_percent)
+{
+    ir_raw_t *copy;
+    if(!wave || !ir_raw_valid(wave) || ir_rc6_is_busy() || ir_learn_is_active() || irc_is_busy())return false;
+    copy=app_heap_alloc(sizeof(*copy));
+    if(!copy)return false;
+    *copy=*wave;
+    if(rc6_send_wave_take(copy,repeat,duty_percent))return true;
+    app_heap_free(copy);
+    return false;
 }

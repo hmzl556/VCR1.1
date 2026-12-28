@@ -19,9 +19,11 @@
 #include "ir_wave_store.h" /* 学习键值加载（须在 BLE 栈/Qflash 就绪后） */
 #include "heartbeat.h"      /* 服务器心跳 — 工作/待机循环检查 */
 #include "ble_bas.h"
+#include "ble_rc_svc.h"
 #include "upg_proto.h"      /* 键值下载协议状态机（独占会话内运行） */
 #include "bat_adc.h"
 #include "rc_hs.h"           /* RC-HS1 绑定握手：锁定态 */
+#include "br_timer.h"        /* 待机满电蓝灯 1s 计时唤醒 */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "pwr.h"            /* PWR_EnterSTANDBYMode */
@@ -29,6 +31,52 @@
 extern uint8_t myBleStartAdv(void);     // 声明外部函数，启动 BLE 广播并完成相关初始化
 extern void setSdkTimer(uint16_t ms);   // 声明外部函数，设置 SDK 定时器，单位为毫秒
 extern volatile uint16_t key_receive;
+
+/* 待机态不跑 8ms SDK 定时器；用临时定时器唤醒 br_sleep()：CHRG 边沿后
+ * 50ms 完成去抖，满电蓝灯期间每 1s 醒来以保证 2 分钟准时熄灭。放 IRAM0。 */
+static uint32_t s_standby_chg_tid;
+static uint32_t s_standby_chg_period;
+static uint8_t s_standby_chg_armed;
+static uint8_t s_standby_chg_gen;
+
+static void task_ble_standby_chg_cb(uint8_t ev, void *arg)
+{
+	(void)arg;
+	if (ev == s_standby_chg_gen) {
+		s_standby_chg_armed = 0U;
+	}
+}
+
+static void task_ble_standby_chg_disarm(void)
+{
+	if (s_standby_chg_armed != 0U) {
+		(void)sdk_timer_del(s_standby_chg_tid);
+		s_standby_chg_armed = 0U;
+	}
+	s_standby_chg_period = 0U;
+}
+
+static void task_ble_standby_chg_sync(void)
+{
+	uint32_t period = 0U;
+
+	if (bat_charge_debounce_pending() != 0U) period = 50U;
+	else if (bat_charge_full_timer_active() != 0U) period = 1000U;
+	if (period == 0U) {
+		task_ble_standby_chg_disarm();
+		return;
+	}
+	if (s_standby_chg_armed != 0U && s_standby_chg_period == period) {
+		return;
+	}
+	task_ble_standby_chg_disarm();
+	s_standby_chg_tid = sdk_timer_add(period, ++s_standby_chg_gen,
+	                                  task_ble_standby_chg_cb, NULL);
+	if (s_standby_chg_tid != BR_TIMER_INVALID_HANDLER) {
+		s_standby_chg_armed = 1U;
+		s_standby_chg_period = period;
+	}
+}
 
 /**
  * @brief  BLE 任务入口函数，负责处理 BLE 相关的事件和状态
@@ -121,10 +169,14 @@ void task_ble_entry(void *pvParameters)
 	}
 
 	for (;;) {
+		if (pm_state_get() != PM_STATE_STANDBY) {
+			task_ble_standby_chg_disarm();
+		}
         if (vcr_factory_active()) {
             cs_schedule();
             ble_gap_process_disconnect_pending();
             (void)vcr_factory_poll();
+            bat_charge_poll();
             setSdkTimer(8U);
             IWDG_ReloadKey();
             taskYIELD();
@@ -164,6 +216,7 @@ void task_ble_entry(void *pvParameters)
 
 			cat1_ble_process_pending();
 			udp_ota_boot_indicate_poll();
+			bat_charge_poll();
 			IWDG_ReloadKey();
 			setSdkTimer(8U);
 			taskYIELD();
@@ -202,6 +255,11 @@ void task_ble_entry(void *pvParameters)
         IWDG_ReloadKey();
 		cs_schedule();
 		ble_gap_process_disconnect_pending();
+		/* 对端 GATT 写（如 a083）经 pm_activity_notify 已切回工作态时，
+		 * 立即回正常循环执行 poll，不再进 br_sleep 拖延。 */
+		if (pm_state_get() != PM_STATE_STANDBY) continue;
+		bat_charge_poll();
+		task_ble_standby_chg_sync();
 		if (key_receive || app_keyscan_any_pressed())
 		{ pm_activity_notify(PM_ACTIVITY_KEY); continue; }
 
@@ -219,6 +277,7 @@ void task_ble_entry(void *pvParameters)
 		EXTI_ClrITPendBit(EXTI_LINE13);
 
 		br_sleep();
+		bat_charge_poll(); /* CHRG edge or sleep-timer wake updates charge LEDs */
 
 		if (key_receive) { pm_activity_notify(PM_ACTIVITY_KEY); }
 		continue;
@@ -238,6 +297,7 @@ void task_ble_entry(void *pvParameters)
 		// 处理 VOICE 相关的事件和状态，确保语音输入能够被及时捕获和处理
 		task_voice_process_once();
         bat_adc_poll(); /* sample only in safe ADC/modem windows; readers use cache */
+        bat_charge_poll();
 		/* KEY_15 语音 GATT 与 RC-KEY notify 错开，避免同周期多次 FSM_Write */
 		task_keyscan_flush_deferred_voice_rc();
 
@@ -270,6 +330,8 @@ void task_ble_entry(void *pvParameters)
 
 		/* BAS：CCC 已订阅时每 60s Notify 一次电池电量 */
 		ble_bas_poll();
+		/* GY/T 407-2024 表 A.1：a083 延迟解配 */
+		ble_rc_svc_poll();
 
 		/* Idempotent retry if the SDK timer table was temporarily full in a callback. */
         setSdkTimer(8U);

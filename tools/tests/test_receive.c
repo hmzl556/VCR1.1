@@ -44,10 +44,18 @@ int main(void)
     ir_raw_t w;unsigned c,t;uint32_t f;
     ir_learn_init(callback);
     ir_learn_set_target(16);assert(!ir_learn_start());   /* K16 语音：不学 */
+    assert(ir_learn_last_start_error()==IR_LEARN_START_TARGET);
     ir_learn_set_target(15);assert(!ir_learn_start());   /* K15 数字1：不学 */
+    assert(ir_learn_last_start_error()==IR_LEARN_START_TARGET);
     ir_learn_set_target(12);assert(!ir_learn_start());   /* K12 电视机业务：不学 */
+    assert(ir_learn_last_start_error()==IR_LEARN_START_TARGET);
     ir_learn_set_target(1);
     tx_pending=true;assert(!ir_learn_start());tx_pending=false;
+    assert(ir_learn_last_start_error()==IR_LEARN_START_TX_BUSY);
+    ota_busy=1;assert(!ir_learn_start());ota_busy=0;
+    assert(ir_learn_last_start_error()==IR_LEARN_START_OTA);
+    modem_busy=1;assert(!ir_learn_start());modem_busy=0;
+    assert(ir_learn_last_start_error()==IR_LEARN_START_MODEM_BUSY);
     for(c=0;c<256;++c)for(t=0;t<2;++t){f=(0x80102600u|c)^(t?0x8000u:0);make_rc6(&w,f);begin();feed(&w,28);
         assert(result.kind==IR_GEHUA_KIND&&result.frame==(f&~0x8000u));}
     memset(&w,0,sizeof(w));w.count=67;w.widths[0]=9000;w.widths[1]=4500;w.widths[66]=562;

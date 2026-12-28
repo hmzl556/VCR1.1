@@ -42,13 +42,14 @@
 
 ## 硬件与默认路由
 
-PB4红外发射，PB5接收原始低有效载波。LED1红灯在PB3，LED2蓝灯在PB7。CAT1仍使用原工程PA4 TX、PA5 RX。
+PB4红外发射，PB5接收原始低有效载波。LED1红灯在PB3，LED2蓝灯在PB7。CAT1仍使用原工程PA4 TX、PA5 RX。下一版PB0接TP4056 `CHRG`（开漏，低=充电中，高=充电结束/未接充电器；无STDBY、外部无上下拉，固件启用PB0内部上拉）；充电指示灯行为见文末「2026-12-25 充电指示灯」。**充电指示功能当前默认暂时关闭**：`bleuart/inc/bat_adc.h` 的 `BAT_CHARGE_INDICATOR_ENABLE` 为 `0`，改回 `1` 即恢复。
 
-- 左侧实体K2（PB9—PA6）是机顶盒电源，默认歌华RC6系统码0x26、命令0x0C。原HID/RC/Tag10电源身份和回连唤醒行为保留。
-- 右侧实体K1是电视机电源，短按松开后发一次，长按5秒进入学习时不先发电源码、不连发。已学习时发学习波形；未学习时保留原NEC用户码0x51/0x53、命令0xDC。
-- 13 个键有固定歌华 RC6 默认码：确认5C、左5A、右5B、下59、主页82、返回0A、菜单54、频道+20、音量+10、频道-21、音量-11、上58、机顶盒电源0C。这些键可以学习，但**学习值只在电视机通路生效**；机顶盒通路固定走上述 RC6 默认码，不被学习值或下载值覆盖（客户确认：机顶盒键值不得被学习值覆盖）。
-- K14 静音、K23 机顶盒业务、K11 回看未学习时无默认红外码；BLE 业务保留。K16语音仅用于蓝牙，不发红外。学习记录只在选择红外通道后使用，不覆盖蓝牙映射；K16语音禁止学习，旧语音学习记录忽略，连接时保留语音功能。
-- 普通未学习键保留BLE优先、断开后红外；机顶盒电源连接BLE时只发HID，未连接时发歌华RC6；不再同时双发。
+- 左侧实体K2（PB9—PA6）是机顶盒电源，默认标准 GY/T 407 NEC 用户码 0x3A、命令 0xDC（音量+&主页可切备用用户码 0x3C）。原HID/RC/Tag10电源身份和回连唤醒行为保留。
+- 右侧实体K1是电视机电源，短按松开后发一次，长按5秒进入学习时不先发电源码、不连发。已学习时发学习波形；未学习时走标准 NEC 用户码 0x51/0x53、命令 0xDC。
+- 机顶盒红外默认按 GY/T 407-2024 §6.1 标准 NEC 协议、用户码 0x3A/0x3C、表 B.1 命令码：确认 0xCE、左 0x99、右 0xC1、下 0xD2、上 0xCA、主页 0x88、返回 0x95、菜单 0x82、频道+ 0x85、频道- 0x86、音量+ 0x80、音量- 0x81、静音 0x9C、回看 0x37、直播业务 0x3D、设置 0x8D 等；数字键 1~9/0 分别 0x92/0x93/0xCC/0x8E/0x8F/0xC8/0x8A/0x8B/0xC4/0x87。学习值只在电视机通路生效，机顶盒通路不被学习值或下载值之外的来源覆盖（客户确认：机顶盒键值不得被学习值覆盖）。
+- 机顶盒蓝牙默认 HID 键值：**回看 K11 已按 GY/T 407 表 B.1 规范值改为键盘页 0x07 / usage 0x91（旧歌华私有 0x41 已废弃）**；其余条目仍沿用之前固件的旧歌华私有回退表（如 K12 电视机业务 0x55、K23 直播 0x3D、K14 静音消费类 0xE2，详见 `docs/GYT407按键键值下载-本固件实现方案.md` 7.3.1）。下载 `blestb` 后仍优先按文件覆盖：真实样本里 K23 对应 page 0x0C / usage 0x00EC，样本缺 K11 条目时回退新的规范默认 0x91。
+- K16 语音仅用于蓝牙，不发红外（表 B.1 的 0xE5 为可选，本机未启用）；K1 电视电源、K12 电视机业务只走电视机路径。K12/K23 的下载覆盖：`irtv` 的 K12/K23、`irstb` 的 K23、`blestb` 的 K23 均优先使用 APP 下载值；K12 控制对象仅电视机、电视无蓝牙，因此只走 `irtv`，不使用 `blestb`/`irstb` 的 K12 条目。学习记录只在选择红外通道后使用，不覆盖蓝牙映射；K16语音禁止学习，旧语音学习记录忽略，连接时保留语音功能。
+- 普通未学习键保留BLE优先、断开后红外；机顶盒电源连接BLE时只发HID，未连接时发标准 NEC 0x3A/0xDC；不再同时双发。
 - 方向、音量、频道长按400ms后重复；学习后的K14/K23/K11也支持长按。其他固定键与电视电源不重复。
 
 ## 学习操作（LED1红灯）
@@ -65,21 +66,22 @@ PB4红外发射，PB5接收原始低有效载波。LED1红灯在PB3，LED2蓝灯
 
 ## 组合键与恢复出厂
 
-当前实际注册 4 组组合键（见 `bleuart/src/combo_key.c` 的 `combo_key_init()`），均长按 3 秒，另加 1 组恢复出厂：
+当前实际注册 5 组组合键（见 `bleuart/src/combo_key.c` 的 `combo_key_init()`），均长按 3 秒，另加 1 组恢复出厂：
 
 | 组合 | 键号 | 动作 |
 |---|---|---|
-| 音量− + 机顶盒业务 | K7 + K23 | 机顶盒蓝牙配对：未连接/未绑定时清绑定 → 启动可发现广播 → 发歌华 RC6 命令 0xAD（清绑定写 Flash 完成后才发帧，避免掩中断破坏波形）。**已连接且已绑定**时保持原配对，不清绑定不断连，蓝灯慢闪两下（机顶盒不收红外、也不会因断连清自己的配对信息，清绑定等于单向毁掉配对） |
+| 音量− + 机顶盒业务（看电视） | K7 + K23 | **STB 正常蓝牙配对（保持原行为）**：已连接且已绑定 STB 时保持原配对，不清绑定、不断连、不发配对红外码，只蓝灯慢闪两下；否则清绑定并断连 → 启动可发现广播 → 清绑定写 Flash 完成后发标准 NEC 机顶盒配对请求 `0x7D`；蓝灯快闪等待，绑定成功后慢闪两下 |
+| 音量− + 返回 | K7 + K19 | **仅手机 APP 键值下载**：进入“只连接不配对”模式。不清 STB 绑定、不发红外配对码；若当前连着 STB 只断开链路把单链路让给手机。启动可发现广播（蓝灯持续快闪），手机连接后慢闪两下再熄灭；等待和连接期间拒绝手机发起的 SMP 配对/绑定，不保存任何手机绑定信息；手机断开后自动退出本模式，按原 STB 绑定回连。不替代上一行的 STB 正常配对组合键 |
 | 返回 + 机顶盒业务 | K19 + K23 | 机顶盒解配：清绑定，等异步断连（最长 30 s，LED 至少亮 2 s） |
 | 音量+ + 主页 | K10 + K13 | 切**机顶盒**红外用户码 `0x3A ↔ 0x3C`；默认码慢闪 2 下、备用码快闪 3 下 |
 | 音量+ + 菜单 | K10 + K18 | 切**电视机**红外用户码 `0x51 ↔ 0x53`，灯效同上 |
 | 主页 + 音量−，松开后 10 秒内按确定 | K13 + K7 → K3 | 恢复出厂：先持久化清学习表与用户码，再清绑定；持久化失败不报成功 |
 
-- 歌华机型固定系统码 0x26，RC6 不含 NEC 的 8 bit 用户码，因此上面两组用户码切换在歌华机型上**无实际发码变化**（功能已实现，待非歌华/NEC 机型验证）。
-- 会话期间的组合键：**4G OTA 升级**（`udp_ota_session_busy()`）期间四组都不执行；**键值下载会话**（`upg_session`）期间配对/解配照常执行（先 `upg_session_end()` 收尾会话，再清绑定断连；已连接+已绑定的配对组合键是例外，不断连也不收尾会话），只拦用户码切换。
-- 双控模式（控机顶盒 / 控电视）**不用组合键**，由业务键切换：按 K12「电视机业务」判为电视机、按 K23「机顶盒业务」判为机顶盒（§5.1.1.3.1/3.2 兜底规则）。只下载了电视机键值 `irtv`（无 `irstb`/`blestb`）时，**仅本次上电刚下载完 `irtv` 后**按键临时改走电视红外（红灯）；重启/恢复出厂后回到默认机顶盒模式（HID，蓝灯），不再强制发电视码。用户按过 K12/K23 后同样不再被强制改走电视（见 `s_ctrl_flags`）。
+- 机顶盒已改为标准 NEC 用户码 0x3A/0x3C，两组用户码切换均实际改变发码；旧歌华 RC6 只保留低电告警和已学习波形兼容。
+- 会话期间的组合键：**4G OTA 升级**（`udp_ota_session_busy()`）期间五组都不执行；**键值下载会话**（`upg_session`）期间 STB 配对/解配与 APP 连接照常执行——除“已连接+已绑定 STB 时再按 STB 配对组合键保持原配对、不断连也不收尾会话”外，其余先 `upg_session_end()` 收尾会话再动作；只拦用户码切换。
+- 双控模式（控机顶盒 / 控电视）**不用组合键**，由业务键切换：按 K12「电视机业务」判为电视机、按 K23「机顶盒业务」判为机顶盒（§5.1.1.3.1/3.2 兜底规则）。K23 按表 B.1 脚注 c 路由：当前为电视模式时，先走 `ir_send_key_tv(K23)` 向电视机发一帧（优先 `irtv` 下载值，否则标准电视 NEC），再切到机顶盒模式并向机顶盒发送（BLE 已连发 HID，否则 `irstb`/标准机顶盒 NEC）；已在机顶盒模式则只发机顶盒。仅电视目标（目标 4）保持静默。只下载了电视机键值 `irtv`（无 `irstb`/`blestb`）时，**仅控制目标为 1（电视机和机顶盒）且本次上电刚下载完 `irtv` 后**按键临时改走电视红外（红灯）；此时 tv_only 也按“正在控电视”处理，按 K23 先用 `irtv` 的 K23 给电视发一帧，再切回机顶盒发送并让 tv_only 让位。重启/恢复出厂后回到默认机顶盒模式（HID，蓝灯），不再强制发电视码。目标 2/3 锁定机顶盒、目标 4 锁定电视机，下载 `irtv` 只更新键值，不启用临时改道。用户按过 K12/K23 后同样不再被强制改走电视（见 `s_ctrl_flags`）。
 - 组合键接管时先清普通红灯，不覆盖学习红灯与配对蓝灯；第三键存在时不触发，触发后等松键防重复。
-- 旧板曾因共线扫描限制导致组合键 raw 全零；v1.3 矩阵里 K7=`PA0-PA6`、K23=`PA1-PB9` 行列均不同，实测配对与解配正常。历史经过见下文 2026-10-22 各节。
+- 旧板曾因共线扫描限制导致组合键 raw 全零；v1.3 矩阵里 K7=`PA0-PA6`、K23=`PA1-PB9` 行列不同（原配对与解配已实测正常），新增 K7+K19 的 K19=`PA3-PB8` 与 K7 也行列不同；APP 新组合实机长按需上板复测。历史经过见下文 2026-10-22 各节。
 
 ## 并行运行与存储
 
@@ -124,11 +126,11 @@ OTA期间不学习或更新存储；进入OTA取消学习。CAT1忙时保留捕�
 
 2026-12-16：回连后连接参数不再回到待机值——`ble_gap_conn_update_cmpl` 只把工作态参数（当时 latency 40；2026-12-24 A/B 改为首选 0）记进 `g_last_good_params`，待机参数（50ms/lat100）不再被回连 3 s 后的参数应用带回来。
 
-组合键发起的新配对在绑定完成前保持蓝灯快闪，绑定完成才慢闪三下。配套厂测上位机连接后只做 GATT 不绑定，其首个合法 `F7 56 46` 厂测帧会触发 `ble_gap_pairing_led_hold()`：停止配对快闪并熄灭蓝灯，进入厂测 ARM 成功后转常亮。该抑制不改变正常配对判定，工装断开或重新配对后自动恢复。主动清除绑定同时作废 RC 的 CONF 恢复缓存，新配对走本次 CONF，普通断连回连仍可恢复原绑定的配置。
+组合键发起的新配对在绑定完成前保持蓝灯快闪，绑定完成才按 GY/T 407-2024 §7.2 慢闪两下（500ms 半周期）后熄灭；2026-12-26 由慢闪三下改为两下以符合规范。配套厂测上位机连接后只做 GATT 不绑定，其首个合法 `F7 56 46` 厂测帧会触发 `ble_gap_pairing_led_hold()`：停止配对快闪并熄灭蓝灯，进入厂测 ARM 成功后转常亮。该抑制不改变正常配对判定，工装断开或重新配对后自动恢复。主动清除绑定同时作废 RC 的 CONF 恢复缓存，新配对走本次 CONF，普通断连回连仍可恢复原绑定的配置。
 
 2026-12-16：恢复出厂后组合键重配时「灯亮、机顶盒收不到键值」修复——CCCD 强制使能自旋不再要求已绑定（旧逻辑在未绑定时直接退出且不再重排，全新配对绑定晚于 3 s 就永远打不开 HID CCCD），并与 3 s 参数更新定时器解耦（`ble_gap_connected()` 连上即起，约 2.5 s 第 6 次强制；之前是 3 s + 5×500 ms = 5.5 s），另在发 HID 键前加兜底 `hid_kbd_ensure_cccd()`（一个 CCCD 都没开且已连接时就地强制打开）。
 
-2026-12-18：已配对连接状态下再按配对组合键（K7+K23）曾导致「灯闪几下熄灭、按键蓝灯、机顶盒无反应」——遥控器单方面清了自身绑定并断连，而机顶盒不接收红外配对码、也不会清除自己的旧配对信息，回连后加密/HID 不成立。现改为 `combo_pair_keep_linked()`（`ble_gap_get_peer()!=NULL && peer_bonded_count()>0`）成立时**保持原配对**：不清绑定、不断连、不进配对广播，只打 `[COMBO] K7+K23 already connected, keep pairing` 并用 `ble_gap_pairing_led_ok()` 蓝灯慢闪两下；未连接/未绑定仍走原有清绑定+配对广播。换机顶盒走解配组合键（K19+K23）→ 再配对。
+2026-12-18：已配对连接状态下再按配对组合键（K7+K23）曾导致「灯闪几下熄灭、按键蓝灯、机顶盒无反应」——遥控器单方面清了自身绑定并断连，而机顶盒不接收红外配对码、也不会清除自己的旧配对信息，回连后加密/HID 不成立。现改为 `combo_pair_keep_linked()`（`ble_gap_get_peer()!=NULL && peer_bonded_count()>0`）成立时**保持原配对**：不清绑定、不断连、不进配对广播，只打 `[COMBO] K7+K23 already connected, keep pairing` 并用 `ble_gap_pairing_led_ok()` 蓝灯慢闪两下；未连接/未绑定仍走原有清绑定+配对广播。（该 K7+K23 配对组合键保持不变；K7+K19 仅新增用于手机 APP 只连接不配对下载，见文末 2026-12-27 更正记录。）
 
 新板适配：CAT1保持USART1/PA4/PA5、DMA_CH2；PB4/PB5留给红外；18键及左右电源角色、学习4键、已有组合键、紧凑波形分区保持。低功耗阶段保留按键矩阵AF5，分别停放CAT1 TX和红外TX；退出待机/休眠时恢复USART1及PB4红外复用。正常连接时机顶盒键走HID，K2不再同时发送红外；电视电源仍按电视目标处理；其他学习键连接时走HID，断开走红外时才使用学习值。
 
@@ -365,7 +367,7 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 - 指示灯：切到默认码**慢闪 2 下**、切到备用码**快闪 3 下**（GY/T 407-2024 §6.1.3）
 - 闪烁期间组合键保持非空闲，普通按键指示不再抢占 LED（接管时先清 LED1/LED2）
 - 双控模式（控机顶盒 / 控电视）**不用组合键**，由业务键切换：按「电视机业务」判为电视机、按「直播业务」判为机顶盒（§5.1.1.3.1/3.2 的兜底规则）
-- 已知差异：机顶盒红外走歌华 RC6，RC6 不含 NEC 的 8bit 用户码，因此**机顶盒用户码切换在歌华机型上无实际发码变化**（规范要求的功能已实现，待非歌华/NEC 机型验证）
+- 2026-12-26 起机顶盒红外默认改为 GY/T 407 标准 NEC（用户码 0x3A/0x3C），机顶盒用户码切换实际生效；此前歌华 RC6 口径的已知差异已消除。
 ## 2026-10-24 最终组合键调整
 
 当前仅保留 K7＋K23 机顶盒蓝牙配对、K19＋K23 解配、K13＋K7 待恢复出厂三组（均长按3秒）；旧左键入口及电视用户码切换停用。K1 学习、K18 检查OTA长按5秒继续保留。操作以 `当前按键操作说明.md` 为准，前文历史组合记录不代表当前入口。
@@ -461,7 +463,7 @@ K16不允许进入学习、保存或加载学习数据，也不发送红外；�
 
 ### 产品语音连接和分包
 
-- 工作态固定请求 10 ms / latency 0（`intv_min = intv_max = 8`），以 `[GAP] conn upd` 确认实际间隔和从机延迟；2026-12-24 A/B 将工作态从机延迟由 40 降到 0，取消从机跳过连接事件。待机/休眠仍为 50 ms / latency 100。对端若回退 11.25 ms 或 latency 40，本次会话仍按就绪使用，但后续恢复继续优先请求 10 ms/lat0，不把回退值保存为 last_good 首选。产品语音启动时，最近确认的间隔大于 23.75 ms，或本次连接尚无成功回报（间隔未知，缓存为 0，可能是新连接或回连初期的慢链路）都要等待连接更新，600 ms 后仍未就绪则重试一次。1500 ms 内未更新到门槛以内则打印 `[VOICE] start blocked: slow BLE`，松键、退订或断连会取消等待。厂测模式继续使用工位 Dongle 设置的间隔，始终视为就绪。
+- 工作态固定请求 10 ms / latency 0（`intv_min = intv_max = 8`），以 `[GAP] conn upd` 确认实际间隔和从机延迟；2026-12-24 A/B 将工作态从机延迟由 40 降到 0，取消从机跳过连接事件。2026-12-28 起待机/保持连接休眠改为 **18.75 ms / latency 100**（18.75与15ms上板均能立即开录且首句同样丢54帧，15ms功耗更高无收益，已回退18.75ms；仍在 GY/T 407 的 5～50 ms 内且≤23.75ms），唤醒首按 K16 不再等 STB 数秒完成旧慢参数更新；空载有效监听约1.89s，电流需实测。对端若回退 11.25 ms 或 latency 40，本次会话仍按就绪使用，但后续恢复继续优先请求 10 ms/lat0，不把回退值或18.75ms/lat100保存为 last_good 首选。产品语音启动时，GAP 最近确认的间隔≤23.75 ms（含休眠期确认的18.75ms）即可开录；只有间隔未知（缓存0）或确认>23.75ms才等待连接更新。等待期间按住最多8s，GAP就绪立即打印 `[VOICE] slow BLE ready after <ms> ms` 并开录，松键打印 `[VOICE] slow BLE wait canceled by release` 并取消，满8s仍慢才打印 `[VOICE] start blocked: slow BLE`。不做周期重发 `le_conn_update`（实测会让 STB 永不回报），挂起超过900ms只允许语音路径重发一次。厂测模式继续使用工位 Dongle 设置的间隔，始终视为就绪。
 - DTSS 通知最多携带 3 帧完整 SBC。实际 ATT MTU 达到 **79 / 147 / 215** 时，每包分别可装 **1 / 2 / 3** 帧。MTU 低于 79 时请求交换 MTU，并提示本次语音暂未开始；会话内缓冲的帧在 MTU 降低时按新上限拆包。`[VOICE] start` 打印 MTU，`[VOICE] end` 的 `mtu_drop` 统计会话中 MTU 装不下一帧的丢弃。
 - 头部为 4 B 大端 SN（包序号）和 4 B 大端 TS（包内首帧时间）。每次会话 SN 从 0 开始、每提交一个语音数据包 +1（0,1,2…），一包多帧共用一个 SN；TS = 包内首帧帧序号×8 ms（3 帧/包时 0,24,48…），包内后续帧按 TS+8/+16 ms 展开。组包前丢帧、整包被堆保护丢弃或 SDK 拒绝时 SN 与首帧时间照常前进，缺口由 SN/TS 体现。2026-12-24 按客户要求及 GY/T 407-2024 表 D.9 改为包序号口径。16:51 上板实测当时 194132 B 构建（SHA256 `C31FDF66…`）：机顶盒未重启、遥控器复位重连后两轮语音均识别，`submit=309 drop=1 gap=1 heap=0 err=0 maxblk=1024` 与 `submit=317 drop=0 gap=0 heap=0 err=0 maxblk=1024`；首轮 1 帧为令牌桶 `gap` 限流，不是 SN 或堆保护丢帧。包序号 `0,1,2…` 已实际可用，此前“现有 STB 只认首帧帧序号”的推断不成立。本地厂测和抓包工具以首帧 TS 推算帧时间轴，兼容包序号与首帧帧序号两种历史格式。
 
@@ -513,7 +515,7 @@ CAT1 待发挡下）。现在判据扩大到 **UPG 通知已订阅 = APP 停在�
 - `task_keyscan.c`：`s_mode_user_set` 改为 `s_ctrl_flags` 位标志（`CTRL_FLAG_USER_SET` / `CTRL_FLAG_TV_DL_TVONLY`）；`keys_are_tv_only()` 只在**本次上电刚提交完 `irtv`**（新接口 `task_keyscan_note_irtv_download()` 置位）且用户未按过 K12/K23 时成立；重启/恢复出厂 `s_ctrl_flags=0` → 回到默认机顶盒模式（HID，蓝灯）。不写 Flash，静态 RAM 不增（复用原 1 字节）。
 - `keyscan_led_key_press()`：`keys_are_tv_only()` 生效时普通键显示红灯（与实际发电视红外一致）；K23 直播业务 / K2 机顶盒电源固定走机顶盒，保持蓝灯。
 - `upg_proto.c`：`irtv` 提交成功后调用 `task_keyscan_note_irtv_download()`（`irstb`/`blestb` 等不触发）。
-- 测试：`test_keys.c` 重写 tv_only 用例（默认 STB HID 蓝灯、刚下 `irtv` 后 TV IR 红灯、tv_only 下 K23 仍 HID 蓝灯、K12/K23 让位、再模拟重启回到 STB）；`test_upg_flow.c` 增加 `irtv`/`irstb` 提交回调计数断言；`test_ir.py`、`test_upg_flow.py` 通过。
+- 测试：`test_keys.c` 重写 tv_only 用例（默认 STB HID 蓝灯、刚下 `irtv` 后 TV IR 红灯、tv_only 下 K23 先发电视红外再 HID、蓝灯、K12/K23 让位、再模拟重启回到 STB；2026-12-26 按表 B.1 脚注 c 更新）；`test_upg_flow.c` 增加 `irtv`/`irstb` 提交回调计数断言；`test_ir.py`、`test_upg_flow.py` 通过。
 - 构建：0 error 0 warning；`ble.bin` 220848 字节，SHA256 `CC6A28468619AC3A6F689429A98F3BCCE3741858D09F23009BD7499E6734D70F`；Code 200340→200492（+152），RO/RW/ZI 不变，`RW_IRAM0`/`RW_IRAM1` 结束地址不变。**待上板复测**。
 
 ### 2026-12-25 按键上报时间变 2027 年：sdk 毫秒时钟实际约 23.3 小时回绕（`cat1_time_sync.c` / `cat1_skt_udp.c`）
@@ -531,3 +533,215 @@ CAT1 待发挡下）。现在判据扩大到 **UPG 通知已订阅 = APP 停在�
 改动：`bleuart/src/gmem.c` 的 `app_now_ms()` 把 `sdk_timer_get_current_ms()` 每次 `0x05000000 ms` 回绕累加进 `s_app_now_ms`，对外成为真正的 32 位毫秒单调时基（约 49.7 天回绕）；读写用 `__get_PRIMASK()/__disable_irq()/__set_PRIMASK()` 保护，任务与中断并发不丢回绕边沿。直接调用 `sdk_timer_get_current_ms()` 的 `cat1_time_sync.c`、`cat1_skt_udp.c`（22 处）、`cat1_cellinfo.c`、`ble_hid_kbd.c`（`g_last_ble_ms`）、`rc_cat1_bridge.c`、`udp_ota.c`、`main.c` 随机种子全部改走 `app_now_ms()`；`heartbeat.c` 等原有判断恢复其注释所述的 32 位回绕语义。`pm_sleep.c` 的 `br_sleep()` 循环每圈调用 `app_now_ms()`，即使心跳关闭也在 23.3h 前把回绕边沿折进时基。
 
 RAM：新增 8 B 时基状态在 `gmem.o`，`ble_dtss.sct` 将 `gmem.o (+ZI +RW)` 列入 `RW_IRAM0`。心跳周期上限同步收紧：`heartbeat_due()` 的有符号差值只在周期 < 2^31 ms 时成立，`heartbeat_set_period_s()` 截断上限由 4294967 s 改为 `HEARTBEAT_PERIOD_MAX_S = 2147483` s（约 24.8 天）；服务器当前下发的 86400 s（24 h）在范围内、在 24 h 整到期。测试：`tools/test_timebase.py` 从 `gmem.c` 提取真实 `app_now_ms` 代码，用 28 位回绕 mock 时钟覆盖 1 ms 边界、跨 23.3h 连续、多圈跨 2^32、同值重读、PRIMASK 保存恢复；`tools/test_time_sync.py` 覆盖未对时/CCLK/+8h/2^32 回绕/亚秒余量/Tag11 备选；`test_heartbeat.c` 新增 86400 s 与超限截断断言。12 套 Python 回归全部 PASS，`check_static.py` 86 单元、12 条基线 exit 0。Keil 构建 0 error 0 warning：`ble.bin` 194284 B，Code 178332 / RO 8656 / RW 9948 / ZI 28224，`RW_IRAM0` 结束 `0x20003F8C`（余 116 B），`RW_IRAM1` 结束 `0x2000BBE0`（无余量），`LR_IROM1` `0x30148/0x37000` 余 28344 B，SHA256 `0358AE8AFF99CDE2196409245177A4128F3DEA457D5D8E2DC51DB4CDF5E52603`。**待上板复测**：连续运行跨过 23.3h 后确认 86400 s 心跳到期正常上报、按触发 Tag10 的键确认时间正确；另需 49.7 天级老化验证 32 位回绕。
+
+### 2026-12-25 充电指示灯（PB0/`CHRG`，红灯充电中 / 蓝灯充满显示 2 分钟）
+
+> **2026-12-27 当前状态：暂时关闭。** 宏定义 `BAT_CHARGE_INDICATOR_ENABLE`（`bleuart/inc/bat_adc.h`）当前为 **`0`**。关闭时 `bat_adc.c` 的 `bat_charge_*` 全部为空操作/返回 0：不配置 PB0 与 EXTI0、不轮询 CHRG、不占用红/蓝 LED、不抑制低电告警、不产生充电相关的待机/休眠唤醒定时器；电池采样、低电提示和其他灯光逻辑照常。需要恢复时把该宏改成 `1` 即可，下文为启用（宏=1）时的完整行为。
+>
+> 宏=0 构建：Keil 0 error 0 warning；`ble.bin` **196080 B**，Code 180060 / RO-data 8724 / RW-data 10004 / ZI-data 28224；`LR_IROM1` `0x30884/0x37000` 余 26492 B，`RW_IRAM0` `0x23c4/0x2400` 余 60 B，`RW_IRAM1` `0x7be0/0x7be0` 无余量；SHA256 `8D0585C09A39CF23CAFA06D39113049B86F445E9090DF02C3C2BD2DB7C8EF26D`；`tools/test_charge.py` 同时覆盖宏=0（空实现、状态恒空闲/active=0）与宏=1（完整状态机）两种情况。
+
+硬件口径：下一版只有 PB0 接 TP4056 的 `CHRG`，没有 `STDBY`，也没有多余 GPIO。`CHRG` 为开漏输出，低=正在充电，高=充电结束或未接充电器；外部无上拉/下拉，因此固件必须把 PB0 配为数字输入＋内部上拉，绝不配置为输出。需求表中的「绿灯」对应本机蓝灯 LED2（PB7）；红灯为 LED1（PB3）。当前样机 PB0 悬空，内部上拉读到高→保持 IDLE，不亮灯，可先烧录验证不影响原功能；用跳线把 PB0 短到 GND 可模拟 `CHRG` 拉低（红灯），松开进入充电结束判定（不会触发真实充电，需 PB0 实际接 `CHRG` 才能验真实充电）。
+
+行为（`bat_adc.c` 的 `bat_charge_*` 状态机）：
+
+| 状态/条件 | 灯效 | 说明 |
+|---|---|---|
+| `IDLE`，PB0 高 | 两灯熄灭 | 未充电/悬空；不占灯、不请求采样 |
+| `CHARGING`：PB0 稳定低 40 ms | **红灯常亮、蓝灯灭** | 日志 `[CHG ] charging, red steady`；进入该状态时打印一次 |
+| `CHECKING`：充电中 PB0 稳定高 40 ms | 两灯熄灭 | 日志 `[CHG ] charge ended, wait fresh battery voltage`；请求一次全新电池采样并记录当前采样序号，等待新样本发布，**不使用旧缓存或充电中电压判满**；此时无灯光覆盖，但仍抑制低电告警直到出结果 |
+| `FULL`：新样本有效且 ≥ **4150 mV** | **红灯灭、蓝灯常亮** | 日志 `[CHG ] full vbat=…mV, blue steady 120000 ms`；从进入 FULL 起计时 |
+| `FULL` 满 **120000 ms**（2 分钟） | 两灯熄灭，回 `IDLE` | 日志 `[CHG ] full display timeout, blue off`；到点熄灭，不依赖充电器是否仍插着（无 STDBY 无法区分仍插/已拔） |
+| `CHECKING` 新样本有效但 < 4150 mV | 两灯熄灭，回 `IDLE` | 日志 `[CHG ] charge ended not full vbat=…mV`；不亮蓝灯 |
+
+- **优先级**：充电/充满覆盖灯效最高。`userhard.c` 把 `SETLED1/CLRLED1/TOGGLELED1/SETLED2/CLRLED2/TOGGLELED2` 全部改为经 `app_led_*` 仲裁：正常写入只记入请求状态；`APP_LED_OVERRIDE_RED/BLUE` 期间物理灯只按充电状态输出。按键/配对/OTA/学习/低电等业务仍照常运行，只是不能改物理灯。覆盖结束（`app_led_override_clear()`）会同时清两灯并清空旧请求，避免 OTA/配对残留请求在充电结束后重新亮灯。
+- **回充优先级**：`FULL` 期间 PB0 再次稳定低 40 ms → 回 `CHARGING` 红灯、取消旧 2 分钟计时；再次充满则从新的 `FULL` 时刻重新计 120 s。`CHECKING` 期间 PB0 变低同样在去抖后回 `CHARGING`，不再采样判满。
+- **去抖**：PB0 原始电平变化后必须连续稳定 40 ms 才改变状态（`bat_charge_debounce_pending()` 暴露待判定状态）。边沿由 EXTI0（PB0 双边沿、中断优先级 2、仅清挂起）唤醒，`EXTI0_1_IRQHandler` 不做业务；PB0/GPIOB 配置为数字输入内部上拉，不用模拟模式。
+- **低功耗联动**：`pm_standby_enter()` 不再把 PB0 列进模拟省电脚，并重配输入上拉；休眠恢复也重配。`pm_sleep.c` 在进入休眠及 `br_sleep()` 循环中轮询充电状态；`task_ble.c` 在主循环、OTA/厂测分支、待机分支调用。待机/休眠不跑 8 ms 节拍，因此用临时 SDK 定时器：`CHRG` 去抖待定时 50 ms 唤醒一次，`FULL` 蓝灯计时中 1 s 唤醒一次（保证 2 分钟熄灭误差约 1 s 内），其余心跳 10 s 规则不变；心跳关闭也生效。
+- **低电告警让位**：`task_keyscan.c` 在 `bat_charge_active()`（`CHARGING/CHECKING/FULL`，非 IDLE）时：按键照常生效，但不启动低电告警、不闪灯、不因低电强制进休眠；若低电闪灯已开始，充电状态一成立就取消剩余闪烁、补发蓝牙键盘 `0xB0` 释放，且不请求休眠。非充电状态下的原行为不变（BLE：`0xB0` + 蓝灯闪 3 次；红外：`0xC3` + 红灯闪 3 次）。
+- **已知限制**：电池分压挂在 CAT1 供电域，只有 `LTE_EN` 开且 ADC 安全窗口才采到有效电压。因此若遥控器在深睡/待机且 LTE 断电时充电到满（`CHRG` 变高），会先进入 `CHECKING`（两灯灭）并保持，直到下一次按键/心跳唤醒且 CAT1 上电完成一次新的有效采样后才判满亮蓝灯；红灯充电指示和去抖不受此限。PB0 悬空样机默认读高=未充电，不能验证真实充电，短接到 GND 仅用于验证红灯和状态切换；验证蓝灯需在 `CHECKING` 时已有有效新样本 ≥ 4150 mV（真实电池满电或测试注入）。
+- **改动文件**：`bleuart/inc/userhard.h`、`bleuart/src/userhard.c`、`bleuart/inc/bat_adc.h`、`bleuart/src/bat_adc.c`、`bleuart/src/main.c`（`bat_charge_init()`）、`bleuart/src/task_ble.c`、`bleuart/pmu/src/pm_standby.c`、`bleuart/pmu/src/pm_sleep.c`、`bleuart/src/task_keyscan.c`、`bleuart/prj/ble_dtss.sct`。
+- **RAM**：`RW_IRAM0` 加入 `bat_adc.o (+ZI +RW)`、`userhard.o (+ZI +RW)`、`task_ble.o (+ZI +RW)`；`RW_IRAM0` 结束 `0x20003FD0`（`0x23d0/0x2400`，余 48 B），`RW_IRAM1` 结束 `0x2000BBE0`（仍 `0x7be0/0x7be0` 无余量）；`Heap_Size` 8192、`MCU_STACK` UNINIT 未动。
+- **验证**：新增 `tools/test_charge.py`（从 `bat_adc.c`/`userhard.c`/`task_ble.c` 提取真实代码，覆盖 PB0 输入上拉/EXTI/NVIC 初始化、40 ms 去抖及毛刺、红灯独占、强制新样本、无效/4149/4150 mV 边界、120000 ms 整点与 32 位回绕、回充取消/重新计时、`CHECKING` 取消、LED 仲裁、待机 50 ms/1 s 定时器切换与失败重试）；`test_battery.py` 增加缓存 mV/采样序号/强制采样绕过 60 s 验证；`test_ir.py` 增加充电中低电不告警与闪灯取消补发释放；`test_base_merge.py` 的 sleep/standby 回归增加 1 s/50 ms 唤醒与 PB0 不设模拟断言。13 套 Python 回归（含 `test_charge.py`）全 PASS；`check_static.py` 86 个 Keil C 单元、12 条基线 exit 0。Keil 构建 0 error 0 warning：`ble.bin` **195828 B**，Code 179880 / RO-data 8656 / RW-data 10016 / ZI-data 28224，`LR_IROM1` `0x30798/0x37000` 余 26728 B，SHA256 `DEF4708C92B0356FF39D9615DEDBE418AF18F54800FAAB22A4DC994C0B278868`。**待上板**：PB0 接真实 `CHRG` 验证充电红灯、充满蓝灯 2 分钟后熄灭、回充切红；当前 PB0 悬空样机只能验证默认高电平不亮灯及跳线拉低红灯。
+
+### 2026-12-26 控制目标 2/3 下载电视机键值后 tv_only 劫持机顶盒路由（`task_keyscan.c`）
+
+- 现象：APP 控制模式为 2（控制电视机电源和机顶盒）或 3（仅控制机顶盒）时，下载电视机品牌键值 `irtv` 后普通键不能控制机顶盒；按 K23「看电视」后仍不能控制。
+- 根因：`irtv` 提交后 `task_keyscan_note_irtv_download()` 无条件置 `CTRL_FLAG_TV_DL_TVONLY`，`keys_are_tv_only()` 也不看控制目标；目标 2/3 下 `biz_muted=true`，K23 分支不置 `CTRL_FLAG_USER_SET`，`tv_only` 永不解除，普通键继续走 `ir_send_key_tv()`；K12 也静默。目标 1 不受影响，目标 4 仅控电视属设计。
+- 修复：`keys_are_tv_only()` 先判 `ctrl_target_get() == CTRL_TARGET_TV_STB`；`task_keyscan_note_irtv_download()` 仅在目标 1 置 `CTRL_FLAG_TV_DL_TVONLY` 并打印原日志，目标 2/3/4 只更新键值、不启用临时改道，打印 `[CTRL] irtv downloaded, target=%u keeps locked routing`。目标 2/3 下普通键/频道±/回看/语音按矩阵走机顶盒 HID（未连接走机顶盒红外），目标 4 仍走电视红外；之后同一次上电把目标改回 1 也不会因旧 `irtv` 下载残留 `tv_only`。
+- 测试：`tools/tests/test_keys.c` 新增目标 2（已连蓝牙与未连蓝牙）、目标 3、目标 4、目标 4 后改回目标 1 的用例，断言不置 `TV_DL_TVONLY`、不调用电视红外、走 HID/机顶盒红外及灯色正确；`test_ir.py` 全 PASS，其他回归见下。
+- 构建：Keil 0 error 0 warning；`ble.bin` **196208 B**，Code 180260 / RO-data 8656 / RW-data 10016 / ZI-data 28224，`LR_IROM1` `0x30914/0x37000` 余 26348 B，`RW_IRAM0` 结束 `0x20003FD0` 余 48 B，`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `02FDDC6FBD5ACB00F7153F087870BE5234CA62AC0C3A6AFB3DA1D93A6CC7A7C2`。**待上板**：APP 设为控制模式 2/3 → 下载电视键值 → 按普通键/K23 应继续控机顶盒。
+
+### 2026-12-26 补齐 GY/T 407-2024 表 A.1 通用遥控终端服务（`ble_rc_svc.c`；2026-12-28 精简为 13 特征）
+
+- 在原私有 RC 服务 UUID `19ee51a4-9ad3-7e6f-e4e7-ebc33f46a000` 下补齐表 A.1 遥控器侧特征。**2026-12-28 为回收 GATT 常驻堆，`a076` 欠压状态（规范“宜支持”）不再注册**，当前共 13 个特征（5 个私有 + 8 个表 A.1）：
+  - 基本信息：`a001` 终端版本 U16=1、`a002` 设备类型 U16=1（遥控器）、`a003` 厂商标识 16 字节默认 `BARROT-BR1601-RC`、`a004` 产品名默认 `VCR-1.0`、`a005` 设备名默认 `GehuaRemote`、`a006` 软件版本 `RC_READ_VAL_DEVICE_SW_VERSION`（当前 `03090000`）、`a007` 硬件版本 `RC_READ_VAL_DEVICE_HW_VERSION`（当前 `01040000`），全部只读。（**2026-12-27 更新（最终）**：`a003` 已改为 `XHK`、`a004`/`a005` 已改为 UTF-8 `通用遥控器`，见文末最新记录。）
+  - 欠压：`a076` 原为 read + indication；2026-12-28 已移除，`bat_adc.c` 电量采样、BAS 和云端上报不受影响。
+  - 解配：`a083` write_req 只接受写 1；回调只置 pending，主循环 `ble_rc_svc_poll()` 调 `ble_gap_clear_bonding_info()` 断开并清绑定（不在 GATT 回调里写 Flash）。待机态 GATT 写会先把 PM 拉回工作态；保持连接的 SLEEP 中收到 pending 后由 `pm_sleep_enter()` 的 `br_sleep` 循环检查 `ble_rc_svc_pending_unpair()` 提前唤醒，回到主循环执行解配，不再等按键或心跳唤醒。
+  - 按用户要求，`a050/a051` 低时延特征和 `a060/a061` 查找/响铃特征不注册；`ble_gap.c/.h` 的低时延联动已全部撤回，恢复原来的预留函数和既有连接参数行为（工作态 10ms/latency 0、待机态 50ms/latency 100 不变）。
+- 只读信息 `a001~a007` 走 `gatts_chr_ro_add`（沿用 `ble_diss.c` 对 SDK `GATTS_ChrAdd` UUID 偏移问题的规避）；可写特征走 `gatts_chr_add`。`task_ble.c` 主循环调用 `ble_rc_svc_poll()` 仅处理 `a083` 延迟解配。
+- **限制**：① `a005` 规范注明用户可更改，但现有 GAP Device Name 在预编译 `cs.lib` 中无法运行期读取/写入，当前只读返回客户要求的 UTF-8 `通用遥控器`（15 字节，见文末最新记录），运行期改名入口和持久化待定；② 未注册 `a076`，若后续机顶盒要求标准欠压 indication，需要重新评估堆预算；③ 尚未提交、尚未上板。
+- 验证：`tools/test_gatt_rt.py` 更新为 13 特征同服务、UUID/属性/CCCD、a001~a007 读值、a050/a051/a060/a061/a076 不存在、a083 延迟解配、pending 标志及断连清理；`test_sleep.c` 保持连接休眠中 a083 pending 直接退出 `br_sleep` 循环的断言。2026-12-26 初版构建与 SHA 见 `docs/GYT407按键键值下载-本固件实现方案.md` 9.25；2026-12-28 精简后的构建见文末最新记录。
+
+### 2026-12-26 机顶盒默认改为 GY/T 407 标准三模 NEC 键值（红外；蓝牙默认保持旧固件）
+
+- 机顶盒默认红外由歌华 RC6（系统码 0x26，如机顶盒电源 0x0C）改为 GY/T 407-2024 §6.1 标准 NEC：38 kHz、用户码 0x3A（备用 0x3C，K10+K13 切换生效）、命令码取表 B.1。`ir_send_key()` 顺序：下载 `irstb` → 标准 NEC 表 B.1 → 静默；学习值仍只在电视机路径生效。K1 电视电源、K12 电视机业务只走电视机路径，K16 语音 BLE-only，机顶盒路径遇到均静默。
+- 机顶盒蓝牙默认 HID 键值**保持之前固件不变**（未跟随机顶盒红外改表 B.1）：未下载 `blestb` 或文件缺该条时仍用旧歌华私有回退表（如 K11 回看 0x41、K12 电视机业务 0x55、K23 直播 0x3D、K14 消费类 0xE2）。下载 `blestb` 后仍优先按文件覆盖：真实样本里 K23 为消费类 page 0x0C / usage 0x00EC，K11 缺条目时回退旧表 0x41。（**2026-12-27 更新**：K11 已按用户要求改为规范 0x91，见文末 2026-12-27 回看记录；其余默认不变。）
+- 默认键值（K1..K29，NEC 数据码；电视专属键用电视用户码 0x51/0x53，其余用机顶盒用户码 0x3A/0x3C）：K1 0xDC、K2 0xDC、K3 0xCE、K4 0x86、K5 0xCA、K6 0xD2、K7 0x81、K8 0x99、K9 0xC1、K10 0x80、K11 回看 0x37、K12 0x88、K13 0x88、K14 静音 0x9C、K15 0x92、K16 0xE5（可选，本机 BLE-only）、K17 0x85、K18 0x82、K19 0x95、K20 0x93、K21 0xCC、K22 0x8E、K23 0x3D、K24 0x8F、K25 0xC8、K26 0x8A、K27 0x8B、K28 0xC4、K29 0x87。
+- 按表 B.1 脚注 c 恢复 K23 电视模式预发：`task_keyscan.c` 直播业务分支在 `mode == CONTROL_MODE_TV || tv_only` 时先调用 `ir_send_key_tv(K23)`（优先 `irtv` 下载值），随后切到机顶盒模式并向机顶盒发送（BLE 已连发 HID，否则 `ir_send_key(K23)`）；已在机顶盒模式只发机顶盒，仅电视目标（目标 4）保持静默。`tv_only`（仅本次上电刚下载 `irtv`、正在临时控电视）按脚注 c 视同电视模式，先发电视红外再切机顶盒，解决“看电视键不能切电视信源”的下载场景。
+- APP 下载覆盖核对：`irtv` 的 K12/K23、`irstb` 的 K23、`blestb` 的 K23 均由对应发送层优先取下载值（真实 `irtv`/`irstb`/`blestb` 样本均含这些键）；K12 控制对象仅电视机且电视无蓝牙，只取 `irtv`。下载 `irtv`/`irstb` 的其他键仍遵循 7.4 序号新旧规则。
+- K7+K23 机顶盒配对请求由旧 RC6 0xAD 改为标准 NEC 当前机顶盒用户码 + 0x7D（该配对组合键保留不变）；电视机配对请求保持 NEC + 0x7D。删除 `ir_rc6_gehua_command()` 及歌华 RC6 按键码表；`ir_rc6_encode.c` 仅保留编码器供已学习歌华 RC6 波形和旧歌华低电告警 `0xC3` 使用。**低电告警 0xC3 非 GY/T 407 标准按键值，保留未改。**
+- 验证：`test_tx.c` 覆盖 29 键标准表（含静音/回看）、电视专属/语音静默、用户码切换 0x3A/0x3C/0x51/0x53、配对 0x7D、学习/下载优先级、K12/K23 下载覆盖、K23 电视帧后机顶盒帧的 108 ms 顺序、队列/重发/回绕与旧 RC6 低电告警；`test_rc6_encode.c` 保留编码器往返；`test_keys.c` 覆盖 K23 脚注 c（目标 1 电视模式/`tv_only` 先发电视红外再切 STB：未连蓝牙发两帧、连蓝牙为电视红外 + HID；STB 模式只发机顶盒；目标 4 静默）与 K12 仅电视通路；`test_upg_flow.c` 断言真实 `irtv`/`irstb` 样本含 K12/K23 条目、真实 `blestb` 含 K23（page 0x0C / usage 0x00EC）。默认蓝牙回退表保持旧固件不变，`ble_hid_kbd.c` 无净改动。15 套 Python 回归全 PASS，`check_static.py` 86 单元、12 条基线 exit 0。Keil 0 error 0 warning：`ble.bin` **197288 B**，Code 181272 / RO-data 8724 / RW-data 10020 / ZI-data 28224；`LR_IROM1` `0x30d50/0x37000` 余 25264 B，`RW_IRAM0` `0x23d4/0x2400` 余 44 B，`RW_IRAM1` `0x7be0/0x7be0` 无余量；SHA256 `954E447B826E84DB5C5C46F5B8107296A9874BACE786CD3AB353E45215BD37A3`。详见 `docs/GYT407按键键值下载-本固件实现方案.md` 9.26。**待上板**：用标准机顶盒/红外协议分析仪确认 38 kHz NEC、用户码和上表命令码，重点复测 K14 静音、K11 回看（默认蓝牙回退旧表 0x41，下载 blestb 后按文件）、K23 直播及电视模式/`tv_only` 下 K23 先电视后机顶盒的顺序；旧歌华机顶盒不再兼容默认红外按键（需下载 `irstb`/`blestb`）。
+
+### 2026-12-27 APP 键值下载新增专用 K7+K19 只连接不配对；STB 正常配对 K7+K23 保持不变（已更正）
+
+- **需求更正**：用户原意是只有 APP 键值下载才用“音量− + 返回”，正常 STB 配对仍用“音量− + 机顶盒业务（看电视）”。最初误把原 K7+K23 配对组合键一并删除，经用户确认后已恢复原行为，且不新增其他业务逻辑。
+- 最终注册 5 组组合键：**K7+K23** STB 正常配对（保持原行为）；**K7+K19** 仅用于手机 APP 键值下载只连接不配对；**K19+K23** STB 解配保留；K10+K13 / K10+K18 用户码切换不变。
+- STB 正常配对恢复：`combo_pair_keep_linked()`、`combo_do_pair()`、`COMBO_ACT_PAIR`/`COMBO_IDX_PAIR_STB`、`ble_gap_pairing_led_ok()` 全部恢复。已连接+已绑定 STB 时再按保持原配对（不清绑定/不断连/不发红外配对码，只蓝灯慢闪两下）；未连接或未绑定则清绑定/断连/可发现广播/写 Flash 完成后发标准 NEC `0x7D`；蓝灯快闪等待、绑定成功慢闪两下；UPG 会话中已连接+已绑定的配对不收尾会话，其余配对先收尾会话；OTA 全拦。
+- 与原逻辑的唯一衔接保护：`combo_pair_keep_linked()` 增加 `!ble_gap_app_connect_active()`，因为原判断假设“当前连接对端即已绑定 STB”，而新增 APP 模式期间手机未配对连接、旧 STB 绑定仍在；排除 APP 模式可避免把手机链路误判为已绑定机顶盒。此时按 STB 配对组合键会清绑定/退出 APP 模式并进入真正配对。
+- 连接模式行为：`ble_gap_app_connect_begin()` 置 `g_pairing_active=true`、`s_app_link_only=APP_LINK_WAIT`；**不清除 Flash/RAM 中的 STB 绑定**，不发红外配对码 `0x7D`。若当前连着 STB，仅调用 `le_conn_destory()` 断开当前链路，把单条 BLE 链路让给手机；旧 STB 断连通知到达时因 APP 仍等待手机，`pm_notify_disconnected()` 保持 `PAIRING`，不切到回连广播。`ble_adv_start_by_bonding()` 也优先发可发现配对广播，确保手机能扫描到；已连着 STB 时组合键不立即调用 `ble_adv_start_pairing()`（旧链尚未释放，避免广播使能失败且模式去重后不再重试），等该旧链断连收尾时由 `ble_gap_process_disconnect_pending()` 自动启动可发现广播；原本未连接时组合键直接启动广播。等待手机期间若已绑定的机顶盒用旧 LTK 自动回连，`ble_gap_connected()` 通过 `peer_is_bonded()` 识别；有 STB 绑定时 APP 等待期采用 **150 ms 开 / 1000 ms 关**的窗口广播（无绑定仍连续 20 ms），拒绝时调用 `ble_adv_app_wait_reject()` 进入静默窗口并由定时器安排下一次开启，不占用 `g_peer`、不置 `APP_LINK_CONNECTED`、不亮成功灯，保持等待手机。拒绝日志前 3 次逐条打印，之后每 10 次打印累计汇总，手机接入或退出等待时补总数；窗口定时器句柄 4 B 放 `RW_IRAM0`，计数 2 B 在 `ble_gap.o`（`RW_IRAM0`），`RW_IRAM1` 不增加。
+- 只连接不配对：等待手机期间蓝灯持续快闪；非绑定手机连上后 `s_app_link_only=APP_LINK_CONNECTED`，以“已连接”作为提示条件，蓝灯慢闪两下后熄灭（不要求绑定）。期间手机发起 SMP 配对请求时 `ble_peer_pair_req()` 调 `smp_pair_accept(..., false)` 拒绝；`ble_gap_peer_bonded()` 也不会保存任何手机绑定；原 STB 绑定保持不变。APP 手机链路不调用 `ble_rc_svc_on_connect()`、不启动 `cccd_retry_handle()`，也不在 `hid_kbd_ensure_cccd()` 中强制打开 HID CCCD：不恢复旧 STB RC CONF、不强行打开 HID/语音/RC 通道；原 RC CONF 缓存保留给手机断开后的 STB 回连使用。
+- 退出：手机链路断开时 `ble_gap_disconnected()` 先退出 APP 模式（`s_app_link_only=NONE`、`g_pairing_active=false`），再通知 PM；有原 STB 绑定时按原逻辑走 `RECONNECTING`，由 STB 回连。若只是触发时主动断开的旧 STB 链路断开（仍等待手机），不退出等待，继续可发现广播。
+- RC-CONF 与在途 RC-TRANS 竞态修复：回连时 STB 可能先发 RC-TRANS（已组装并置 `BUSY`，等待 CAT1 上电），随后在等待期间发 RC-CONF。`ble_rc_svc.c::rc_conf_apply()` 在 `RC_STATE_BUSY` 时只更新 CONF 参数/缓存/cloud policy 并返回成功，不再调用 `rc_trans_session_reset()`，不把状态降回 `READY`、不推送 READY；保留汇编缓冲和 `pack_index`，后续 `udp_done` 仍能按 BUSY→DONE/ERROR 正常处理。非 BUSY 的 CONF 路径保持原样。
+- 验证：`test_combo.c` 同时覆盖恢复后的 STB 配对（未连接清绑/广播/IR 0x7D；已连接+已绑定保持原配对和慢闪；已绑定未连接仍清绑；APP 手机链路不被误判；OTA 拦截；UPG 会话中原配对不收尾/其余配对先收尾）与 APP 新组合（3 s 触发/不阻发/无清绑无 IR 配对/无绑定也可触发/解配保留/UPG 先收尾）；`test_ble_lifecycle.c` 覆盖 APP 只断链保绑定、旧链路断连不退出、手机连接慢闪两下、SMP 拒绝、退出后普通 Just Works 恢复；`test_pm_state.c` 覆盖 APP 等待中断连保持 PAIRING，退出后按绑定回连；新增 `tools/test_adv_window.py` 覆盖窗口广播状态机、静默窗口不提前重启、拒绝退避、旧定时器回调丢弃、手机断开退出恢复、无绑定/定时器失败连续广播回退；`test_ble_lifecycle.c` 覆盖拒绝交接与日志节流（前 3 次逐条、第 10/20 次汇总、接入补总数）。16 套 Python 回归全 PASS，`check_static.py` 86 单元/12 条基线 exit 0。
+- 内存与构建：5 组组合键原结构需 80 B，会使无余量的 `RW_IRAM1` 超出 16 B（L6220E）；将 `combo_key_def_t` 的 key/action/state/flags 压进一个 32 位字段，每组 12 B、共 60 B（比原 4 组 64 B 还少 4 B），字段取值范围和逻辑不变。Keil 0 error 0 warning：`ble.bin` **196804 B**，Code 180780 / RO-data 8728 / RW-data 10004 / ZI-data 28224，`LR_IROM1` 结束 `0x010315F4`，`RW_IRAM0` 结束 `0x20003FC4`（余 60 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `E177FD62D78E55767481EBABCFBDCB4A92B68AA1FA233D36CF39F7FAE139AB0B`。
+- **待上板确认**：① 长按 K7+K23 3 s：未绑定走原配对流程清绑/广播/发 0x7D/绑定成功慢闪两下；已连接且已绑定按原逻辑保持配对、只慢闪两下；② 长按 K7+K19 3 s 蓝灯快闪、手机 APP 能扫描连接、连接后慢闪两下；③ Android/iPhone 连接时不弹系统配对框、SMP 被拒后仍能访问键值下载/UPG 特征（GATT 服务权限为普通读写，不要求加密）；④ 已连 STB 时触发 APP 模式能断旧链让手机连接，手机断开后原 STB 自动回连；⑤ APP 手机连接期间按 K7+K23 不被误判为已绑定 STB，能退出 APP 并进入正常配对。
+
+### 2026-12-27 回看 K11 蓝牙默认键值改为规范值 0x91
+
+- 用户要求“回看键值也按照规范的键值”。机顶盒默认红外回看已是表 B.1 的 NEC 命令 `0x37`；本次将**未下载 `blestb` 或文件缺 K11 条目时的蓝牙 HID 默认回退值**由旧歌华私有键盘 usage `0x41` 改为 GY/T 407 表 B.1 规范值：**键盘页 `0x07` / usage `0x91`**。
+- 改动位置：`bleuart/src/ble_hid_kbd.c` 的 `hid_kbd_map_key_to_usage()` 中 `case 11`；其余默认蓝牙回退值保持之前固件不变；下载 `blestb` 仍按文件优先覆盖，真实样本无 K11 时回退 `0x91`。
+- 用户曾将 `bleuart/src/ble_adv.c` 的 `BLE_ADV_NAME` 改为 `"3ModeRemote"`（扫描响应 Complete Local Name；长度仍 11 字节），随后已恢复为 `"GehuaRemote"`（当前源值）；GATT `a005` 设备名仍是 `GehuaRemote`，未改。
+- 测试：`tools/test_upg_flow.py` 提取真实 `hid_kbd_map_key_to_usage()`，`tools/tests/test_upg_flow.c` 断言未下载及真实 `blestb` 无 K11 条目两种情况下均返回 `usage=0x0091`、`is_consumer=false`；15 套 Python 回归全 PASS，`check_static.py` 86 单元、12 条基线、exit 0。
+- 构建：Keil 0 error 0 warning；`ble.bin` **196252 B**，Code 180232 / RO-data 8724 / RW-data 10004 / ZI-data 28224；`LR_IROM1` 结束 `0x010313CC`，`RW_IRAM0` 结束 `0x20003FC4`（余 60 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `5FCF7F488087B395D5FEC1C694A1D02592C85892C1FEACCF1FE88BAE089275C6`。**待上板**：未下载 `blestb` 或使用缺 K11 条目的真实样本，蓝牙连接后按回看，确认机顶盒响应键盘页 0x91。
+
+### 2026-12-27 K23 电视模式双控的 HID 按下改为等电视红外帧释放后发送；下载 AAAA 重发补日志（`task_keyscan.c` / `ir_dl.c`）
+
+- 现象：连机顶盒蓝牙且处于电视模式时按 K23（看电视/机顶盒业务），日志先 `[IR] download K23 sent (type=irtv)`，随后 `[HID ] HID send keyboard usage: 3D`、`HID Report IN notify ret=17`，三次均如此；机顶盒 HID 按下报告实际未入队（释放报告 ret=0）。
+- 根因：电视红外帧持有 524 B `ir_raw_t` 波形缓冲，紧接着发 HID 时 `app_gatt_submit()` 的 520 B 堆探针/通知资源不足，返回 `GATT_RES_INSUFFICIENT_RESOURCES(17)`，按下丢失。
+- 改法：复用现有 HID 延后队列；`task_keyscan_hid_send_press()` 在 `ir_tx_pending()` 时排队，`task_keyscan_hid_flush_deferred()` 也等红外发送结束（`ir_rc6_is_busy()` 释放波形）后再发。无新增静态 RAM；K23 的电视帧和机顶盒 HID 顺序不变，仅 HID 延迟到电视帧结束（约 70 ms）。普通机顶盒模式 HID 键不经过红外，仍即时发送。
+- 诊断补充：`ir_dl.c` 对 `repeat_mode=0`（AAAA）的前两次长按重发也打印 `[IR] download K.. repeat #1/#2 (type=..., mode=0 A)`，此前只在 ABBB/ABAB 时打印，导致 AAAA 真重发时日志看不出来；发送行为未变。
+- 验证：`test_keys.c` 新增红外未结束时 K23 HID 按下/释放延后、红外结束后按“按下→释放”顺序补发的断言；`test_tx.c` 新增下载值长按经 `ir_tx_repeat()` 进入 `ir_dl_send_repeat()` 的键号/目标/递增序号断言。`test_ir.py`、`test_upg_flow.py`、`test_base_merge.py`、`test_gatt_rt.py` 全部 PASS，`check_static.py` 12 条基线 exit 0。Keil 0 error 0 warning；`ble.bin` **199596 B**，Code 183200 / RO-data 9100 / RW-data 10008 / ZI-data 28228；ER_IROM1 结束 `0x010320DC`，RW_IRAM0 结束 `0x20003FCC`（余 52 B），RW_IRAM1 结束 `0x2000BBE0` 无余量；SHA256 `0B81B1EAC1E53CAB2AC8FDD24D99E14893E8BFDB892F0E6A69ADD17D522C5258`。
+- **待上板**：电视模式且机顶盒蓝牙已连，按 K23 应先 `[IR] download K23 (type=irtv)`，电视帧结束后再出现 `[HID] HID send keyboard usage: 3D` 且 `notify ret=0`，机顶盒应能响应；长按音量/方向/频道键应看到 `[IR] download K.. repeat #1/#2`。
+
+### 2026-12-27 APP 链路不再发送 RC-KEY-NOTIFY，Tag10 失败不再死循环重试（`ble_rc_svc.c` / `rc_key_input.c`）
+
+- 现象：安卓 APP 仍连接、目标 2 下发后连续操作约 1 分钟，日志在 23:24:44 起出现大量 `malloc fail` / `[IR] TX start failed`，随后每 10 ms 一条 `Tag10 batch build fail`，累计 2200+ 条，堆被耗尽后无法恢复。
+- 根因：
+  1. `ble_rc_svc_key_notify()` 在 `s_rc_peer==NULL` 时经 `ble_rc_svc_get_peer()` 回退到 `ble_gap_get_peer()`；APP 只连接模式没有 RC 会话、手机也未订阅 RC 通道，但每个按键仍向手机提交一条 RC-KEY-NOTIFY（`app_gatt_notify` 还做一次 516B 堆探测），通知积压耗尽 8KB 堆。
+  2. `rc_key_input_tag10_flush()` 组帧/分配返回 `REMOTE_QUEUE_ERR` 时不清空聚合缓冲，`rc_key_input_poll_tag10()` 每轮都重试并打印，形成 `malloc fail` + `Tag10 batch build fail` 无限刷屏。
+- 改法：
+  - `ble_rc_svc_key_notify()` 开头在 `ble_gap_app_connect_active()` 时直接返回，APP 手机链路不再收到 RC-KEY-NOTIFY（STB 正常配对/连接不受影响）。
+  - `rc_key_input_tag10_flush()` 在 `REMOTE_QUEUE_ERR` 时丢弃当前批次、清 `s_tag10_count/first_ms/qfull_logged`，并只打印一条 `Tag10 batch build fail, drop n=..`；`REMOTE_QUEUE_FULL` 仍保留缓冲待队列腾出。
+- 验证：`tools\test_gatt_rt.py` 新增 APP 模式不发送 RC-KEY-NOTIFY 断言并通过；`test_upg_flow.py`、`test_ir.py` 通过。构建：Keil 0 error 0 warning；`ble.bin` **199568 B**，Code 183176 / RO-data 9100 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x010320C4`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `9095E0796C85FA90682B64B3C73EAD0A7FDB550F9FBA489320BC7BD38174CFC4`。
+- **待上板**：APP 保持连接连续按键 1 分钟不应再出现 `malloc fail` / `Tag10 batch build fail` 刷屏；模拟无网络或 CAT1 离线时，Tag10 失败最多一条 `drop n=..` 后恢复。
+
+### 2026-12-27 UPG 传输占用期间忽略普通按键，防止下载中触发 0x28 断链（`task_keyscan.c`）
+
+- 现象：下载 746 B 第二份键值时按了方向/音量键，日志 `23:13:01 [DISCONNECT] OK! 2000B4C8, 28`，随后 `[UPG] error code 9`（`UPG_ERR_SESSION_LOST`）并回连机顶盒；用户复测确认下载期间不按键则不出现 `0x28`。
+- 根因方向：UPG 会话占用时虽然 `ir_tx_process`/`enqueue` 已挡红外，普通按键处理仍会走 `ir_dl_available()` 读 Flash、Tag10/RC 上报、LED/状态机等路径，与 Flash 写盘和 BLE 低时延连接争用，导致链路异常断开。
+- 改法：`task_keyscan_process_core()` 在组合键/学习判断之后，增加 `upg_session_busy()` 屏蔽正常按键处理，并沿用现有 `s_ir_suppress_until_release` 防止跨会话残留；组合键仍在判断之前按既有规则先收尾会话再执行。无活跃 UPG 会话时（含 0x22 已自动收尾、APP 仍连接）按键照常走红外。
+- 验证：`tools\tests\test_keys.c` 新增“UPG 会话占用期间按键不发 HID/IR/Tag10，会话结束后恢复”断言，`python tools\test_ir.py` PASS。构建：Keil 0 error 0 warning；`ble.bin` **199532 B**，Code 183136 / RO-data 9100 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x0103209C`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `B994D31C54972F6F1B0AE805557E249C04AE2C99804721173E14D67071040097`。
+- **待上板**：下载过程中按键应不再导致 `0x28` / `error code 9`；下载完成后（或 0x22 收尾后）按键恢复发码。
+
+### 2026-12-27 独立下发 0x22 控制目标后自动收尾 UPG 会话（`upg_proto.c`）
+
+- 现象：安卓 APP 在控制目标写入 `0x22` 回完 `FA 22 00` 后不补发 `0x13`，导致 `upg_session_busy()` 一直为真；APP 仍连接期间按键只打印 `[KEY]`/`[CTRL]`，没有 `[IR] download` 或 HID（目标 1～4 测试实际没发码）。
+- 改法：`upg_proto.c::poll_write()` 处理 `cfg_has` 时先判断当前无活跃读写（`writing/wr_start/wr_abort/reading` 均为 0）；回完 `FA 22 00`（或失败结果）后设置 `wr_abort = UPG_WR_ABORT_CLOSE`，由现有 `upg_proto_poll()` 在任务上下文调用 `upg_session_end()`。真正传输 `0x12`～`0x13`、`0x11` 期间仍保持会话占用，红外继续被屏蔽，不改变 Flash 写入保护。
+- 效果：APP 保持 BLE 连接/订阅时，无活跃传输即可按目标走红外；手机链路仍按“非机顶盒”路由，不发 HID。
+- 验证：`tools\test_upg_flow.c` 新增独立 `0x22` 下发断言：回 `FA 22 00`、目标生效、`upg_session_busy()` 立即变 false；测试 Flash 模型补齐控制目标扇区。`python tools\test_upg_flow.py` 通过。构建：Keil 0 error 0 warning；`ble.bin` **199524 B**，Code 183128 / RO-data 9100 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x01032094`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `2FFDD13478029B7A5484F2C3FE4FE51D6F1391C15928E3B015A30C7B599087B1`。
+- **待上板**：APP 下发控制目标后应看到 `[UPG ] session end`；APP 不退出直接按按键，应按目标模式出现 `[IR] download ... sent`（普通键/机顶盒路径走 `irstb`，仅电视目标走 `irtv`）。
+
+### 2026-12-27 iPhone 退出下载页自动断开手机链路（`ble_upg_svc.c` / `ble_gap.c`）
+
+- 现象：安卓 APP 退出下载页直接断链（`DISCONNECT ... 13`）；iPhone APP 只发 `[UPG ] send start type=0` 取消 UPG 通知订阅，但保持 BLE 连接，遥控器一直停在 APP 只连接模式。
+- 改法：`ble_upg_svc.c` 在 `GATTS_EV_CHR_VALUE_SEND_START` 且 `type=0` 时调用 `ble_gap_app_connect_request_close()`；APP 只连接模式下 `ble_gap.c` 用现有 `s_app_link_only=APP_LINK_CLOSING` 标记请求，由 `ble_gap_process_disconnect_pending()`（任务主循环每轮调用）在任务上下文执行 `le_conn_destory(g_peer)`，不新增静态 RAM。断链后沿用现有收尾退出 APP 模式、恢复公共地址并按原 STB 绑定回连。
+- 验证：`tools\test_base_merge.py` 的 BLE lifecycle 新增“UPG 取消订阅请求关闭 → 下一轮任务上下文断开手机 → 断连退出 APP 模式”断言；`test_upg_flow.py`、`test_gatt_rt.py` 通过。构建：Keil 0 error 0 warning；`ble.bin` **199488 B**，Code 183092 / RO-data 9100 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x01032070`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `ED199892AA83317B84F6F5D899AF0F936CCA243A7F950D1568107389D3E8942F`。
+- **待上板**：iPhone 退出下载页后日志应出现 `[GAP  ] APP link close: UPG unsubscribed, disconnect phone`，随后断链并退出 APP 模式；若手机不响应链路层断开，协议栈可能约 8 秒后以 `0x22` 收尾。
+
+### 2026-12-27 下载红外发码只分配一份波形堆内存（`ir_rc6.c` / `ir_dl.c` / `ir_key_map.c`）
+
+- 现象（iPhone 成功订阅并下载 5 份键值后）：按键出现连续 `malloc fail` / `[IR] TX start failed; frame dropped`；`[IR] diag` 各 `fail` 位全为 0，说明波形数据合法，失败发生在第二次 `ir_raw_t`（约 518 B）堆分配。
+- 根因：`dl_send()`/`send_learned()` 先分配一份 `ir_raw_t`，`ir_rc6_send_wave()` 又复制分配一份 `s_wave`；BLE 连接（尤其 iPhone MTU 515）占用部分堆后，剩余堆只够一份。
+- 改法：新增 `ir_rc6_send_wave_owned()`，成功时把调用方堆上波形的所有权转交 `s_wave`，由 `ir_rc6_is_busy()` 在发送结束后释放；`dl_send()` 和 `send_learned()` 只分配一次，失败时仍由调用方释放；原 `ir_rc6_send_wave()` 保留给现有调用/测试。
+- 验证：`test_ir.py`（TX 路由/学习重发/按键）、`test_upg_flow.py`（真实 ETV 解析与下载层发送）通过。构建：Keil 0 error 0 warning；`ble.bin` **199336 B**，Code 182940 / RO-data 9100 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x01031FD8`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `D2EBF76B2523836D2E99D3FFFF7AF6EED5D74134752979F333C0D7D75932BE3F`。
+
+### 2026-12-27 APP 只连接模式广播去掉 HID，按键不再走手机 HID（`ble_adv.c` / `task_keyscan.c` / `ble_hid_kbd.c`）
+
+- 现象（iPhone 日志）：按音量- + 返回进入 APP 只连接模式后，手机连接只出现 `MTU 515`、HID Info/Report Map 读取、HID 三个 CCCD=EN，没有任何 `[UPG ] send start type=1`；APP 报订阅失败。手机实际被 iOS 当作 HID 键盘自动连上，下载 APP 没有进入 UPG 订阅。
+- 改法：APP 只连接模式改用专用广播包——主广播不含 HID 服务 UUID `0x1812`，扫描响应去掉 Keyboard Appearance，改为完整设备名 + UPG 服务 UUID `10111213-1415-1617-1819-1a1b1c1d1931`（13+18=31 字节）；普通配对广播保持原 GY/T 407 载荷不变。同时 APP 模式使用由本机地址派生的静态随机地址（`ADDR_TYPE_RANDOM`，最高两位置 11），避免 iOS 按公共地址保留的旧 HID 键盘记录继续自动回连；退出 APP 模式恢复公共地址。APP 模式下按键/低电/语音/RC 上报按“未连接机顶盒”处理，不发 HID；`hid_kbd_can_send_current()` 同时拒绝 APP 模式发送。
+- 验证：`tools\test_adv_window.py` 断言 APP 广播无 HID、扫描响应含 UPG UUID、APP 随机地址及退出后恢复 HID/Appearance/公共地址；`test_ir.py` 组合键与按键用例断言 APP 链路按键走红外、不走 HID。构建：Keil 0 error 0 warning；`ble.bin` **199352 B**，Code 182956 / RO-data 9100 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x01031FE8`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `973F73DEFCD18009D4E73580AAFAC079D48BA53B7BD9123FABF7CF2E1C4114F7`。
+
+### 2026-12-27 配对组合键等待旧链路断开后再广播（`combo_key.c`）
+
+- 现象：已连接手机 APP 时按机顶盒配对组合键（音量- + 看电视/机顶盒业务），`ble_gap_clear_bonding_info()` 只发起异步断旧链，旧代码却立刻 `ble_adv_start_pairing()`；旧手机链路尚未释放时第二个对端就连接进来（日志 `conn complete, 2000B530`，约 0.9 s 后对端以 `0x13` 断开；旧手机随后 `0x08` 超时断开）。
+- 改法：与 APP 只连接模式一致，触发配对时先记录是否有当前链路；有当前链路则只置 `g_pairing_active` 并切 `PM_STATE_PAIRING`，不开广播，等 `ble_gap_process_disconnect_pending()` 收尾后由 `ble_adv_start_by_bonding()` 启动配对广播。无当前链路行为不变。
+- 说明：`0x13` 是 HCI `Remote User Terminated Connection`（对端主动断开），不是遥控器 `le_conn_destory()` 的本地断开码（通常为 `0x16`）。
+- 验证：`tools\test_ir.py` 组合键用例更新为“有旧链路时触发配对不立即开广播”，全 PASS。构建：Keil 0 error 0 warning；`ble.bin` **199040 B**，Code 182700 / RO-data 9044 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x01031EB0`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `CD205C43653EC3A6CFB488605A71927995E8363153E9E2223E3A137511354DD3`。
+
+### 2026-12-27 联调日志临时打开到按键级（`LOG_VERBOSE=1`）
+
+- 需求：双控联调时串口日志要能看到按键与发码键值。`bleuart/inc/log_level.h` 的 `LOG_VERBOSE` 由 `0` 改为 `1`（精简级），打开 `[KEY]` 键名（含 K 键号）、`[IR]` 发码链路（来源、K 键号、NEC user/cmd 或下载键值类型）、HID 发送 usage 日志；`LOG_VERBOSE=2` 的下载抓包等仍关闭。
+- **量产交付前必须改回 `0`**。按键级日志会增加串口占用，下载/联网期间若出现链路异常先把级别降回 `0` 再判断。
+- 构建：Keil 0 error 0 warning；`ble.bin` **199024 B**，Code 182684 / RO-data 9044 / RW-data 10008 / ZI-data 28228；`ER_IROM1` 结束 `0x01031EA0`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `E92C3B80767A818630BA0B72B364FFD9C40F93A259863BC9211A6CCD5ABD92B2`。
+
+### 2026-12-27 A003/A004/A005 按客户最终要求设置（XHK / 通用遥控器）
+
+- 客户最终要求：`a003` 厂商标识 = `XHK`；`a004` 产品名称 = `通用遥控器`；`a005` 设备名称 = `通用遥控器`。此前按另一台参考遥控器试设的 `nanosic` / `GehuaRemote` 已被本次客户要求替代。
+- 编码：`a003` 为 16 字节固定字段，`XHK` 占 3 字节 ASCII `58 48 4B`，其余 13 字节补 `00`。`a004`/`a005` 按表 A.1 使用 UTF-8：`通用遥控器` 为 5 个汉字 × 3 字节 = **15 字节**，字节序列 `E9 80 9A E7 94 A8 E9 81 A5 E6 8E A7 E5 99 A8`，不含结尾 NUL。默认 ATT MTU 23 单次 Read Response 最长 22 字节，15/16 字节都能完整返回。
+- 本固件修改：`bleuart/cat1/cat1/ble_rc_svc.c` 中 `s_rt_a003_value[16]` 改为 `{'X','H','K'}`（其余自动补零）；`s_rt_a004_value`、`s_rt_a005_default` 改为显式 UTF-8 字节数组（避免 ARMCC 源文件编码影响），读长度改为数组实际长度 15 字节。`a006`（`03090000`）、`a007`（`01040000`）本次未改；扫描广播名 `BLE_ADV_NAME` 仍为 `"GehuaRemote"` 未改。
+- 测试：`tools/test_gatt_rt.py` 断言 `a003` 16 字节 `XHK`（含补零断言）、`a004`/`a005` 15 字节 UTF-8 数组；GATT 回归通过，15 套 Python 回归全 PASS，`check_static.py` 86 单元、12 条基线、exit 0。
+- 构建：Keil 0 error 0 warning；`ble.bin` **198000 B**，Code 181740 / RO-data 8964 / RW-data 10008 / ZI-data 28228；`LR_IROM1` 结束 `0x01031AA0`，`RW_IRAM0` 结束 `0x20003FCC`（余 52 B），`RW_IRAM1` 结束 `0x2000BBE0` 无余量；SHA256 `69428A533D26BB812D3A9AB5FC29F58B9D472B392BE626CDAB9746F3886F20A8`。**待上板**：用 BLE 调试工具读 `19ee51a4-9ad3-7e6f-e4e7-ebc33f46a000` 服务 `a003/a004/a005`，确认分别为 `XHK` + 零填充、UTF-8 `通用遥控器`、UTF-8 `通用遥控器`；手机/机顶盒侧需按 UTF-8 解码显示。
+
+### 2026-12-28 精简 GATT 服务回收堆：DIS 仅留 Firmware + PnP ID，移除 `a076` 欠压状态
+
+- 背景：开机注册的 GATT 服务/特征/描述符节点从 8 KB 共享 C 堆永久分配；新增表 A.1 的 9 个特征后，堆最大连续块从 `1024` 档降到 `512` 档，语音包在提交前被 `VOICE_HEAP_RESERVE_BYTES=1024` 堆保护全部丢掉。按 GY/T 407-2024，DIS（`0x180A`）和 BAS（`0x180F`）不是强制服务，表 A.1 的 `a076` 欠压状态仅为“宜支持”。
+- DIS 精简（`bleuart/src/ble_diss.c`）：`0x180A` 只保留 Firmware Revision String `0x2A26`（值 `RC_READ_VAL_DEVICE_SW_VERSION` = `03090000`，8 B）与 PnP ID `0x2A50`（`01 45 75 71 01 00 03`，7 B）；删除 System ID、Model Number、Serial Number、Hardware/Software Revision、Manufacturer Name、IEEE 11073 等 8 个特征及回调。PnP 读取回调数值同步为与注册值一致（原回调仍是旧 `01 53 C7 7D 52 00 03`）。预计 DIS 常驻堆由约 1008 B 降至约 288 B，回收约 **720 B**。
+- RC 精简（`ble_rc_svc.c/.h`、`task_ble.c`）：不再注册 `a076` 和其 CCCD，删除 `rc_rt_uv_cbk`、`s_chr_uv`、UV 标志及 `ble_rc_svc_poll()` 中的欠压上报；`ble_rc_svc_poll()` 只保留 `a083` 延迟解配。预计回收约 **168 B**。
+- Battery Service `0x180F` **保留**，标准 BAS 电量读取/通知和 `a076` 移除互不影响；本次合计预计回收约 **888 B** GATT 堆。
+- 测试：`python tools/test_gatt_rt.py` 更新并新增 DIS 用例：RC 服务 13 特征、`a076` 不存在；`0x180A` 仅注册 `0x2A26` 与 `0x2A50`，注册值及回调读值均校验为 `03090000` 与 `01 45 75 71 01 00 03`。
+- 构建：Keil 0 error 0 warning；`ble.bin` **197908 B**，Code 181652 / RO-data 8960 / RW-data 10004 / ZI-data 28228；`ER_IROM1` 结束 `0x01031A44`，`RW_IRAM0` 结束 `0x20003FC8`，`RW_IRAM1` 结束 `0x2000BBE0` 无余量，`MCU_STACK` 结束 `0x2000C000`；SHA256 `149AF02583E8BB7F4B920967FDBA6D772BA1E6C6A2301ABF9655F50A5D6D6611`。
+- 待上板：连接后确认 `0x180A` 只有 `0x2A26`/`0x2A50`，RC 服务无 `a076`、`a083` 仍在；观察首轮语音 `maxblk` 是否恢复至 1024 档及 `[VOICE] submit` 是否恢复。若仍为 512 档，需要继续回收或为语音通知路径单独核对堆余量。
+
+### 2026-12-28 CAT1 上报组帧改为直接写静态队列槽（`remote_reports.c`）
+
+- 背景：长语音与 RC-TRANS/CAT1 并发时仍偶发 `heap=6/9/6` 丢帧。`remote_queue_plain_frame()` / `remote_queue_tlv_blob()` 原先每次都 `app_heap_alloc(608)` 组帧，再 `memcpy` 进静态 `s_queue[2].buf` 后释放，白白增加约 616 B 物理堆峰值。
+- 改动：新增 `remote_queue_reserve()` / `remote_queue_commit()` / `remote_queue_cancel()`，先在静态环形队列预留尾槽（`s_q_reserved` 1 B，任务上下文组帧期间对消费者不可见），`remote_frame_build()` 直接写入 `slot->buf`，成功后发布并推进队列；失败取消预留不改队列。删除两处 608 B 临时堆申请及旧 `remote_queue_push*` 复制路径。
+- 语义保持：普通 Tag10 满时覆盖旧 Tag10；RC-TRANS 优先帧满时先丢 Tag10 再入；队列满、无效 TLV 回 `REMOTE_QUEUE_FULL/ERR/PARAM`，不暴露半成品，不新增组帧静态大缓冲。
+- 验证：`test_reports.c` 增加 `app_heap_alloc/free` 计数钩子，覆盖 1000 次队列轮转与优先级覆盖后断言全程 0 次堆申请/释放且 `s_q_reserved==0`；`python tools/test_base_merge.py`、`test_upg_flow.py`、`test_manual_upgrade_check.py`、`test_ir.py`、`test_voice_transport.py`、`check_static.py` 通过。
+- 构建：Keil 0 error 0 warning；`ble.bin` **197896 B**，Code 181640 / RO-data 8960 / RW-data 10004 / ZI-data 28228；`ER_IROM1` 结束 `0x01031A38`，`RW_IRAM0` 结束 `0x20003FC8`，`RW_IRAM1` 结束 `0x2000BBE0`，`MCU_STACK` 结束 `0x2000C000`；SHA256 `B5BEC6392C044EC189BF477B895522D2E70F4748DABF45255120ECC07C466134`。
+- 待上板：重复连续语音与 RC-TRANS/CAT1 并发场景，核对 `[VOICE] end` 的 `heap` 丢帧是否下降/归零，以及 Tag10/RC-TRANS 上报是否完整。本次未调整 `VOICE_HEAP_RESERVE_BYTES=1024`、`app_gatt_submit()` 探针或 BAS。
+
+### 2026-12-28 休眠唤醒保留 RC-TRANS/人工检查待发数据（`rc_cat1_bridge.c` / `pm_state.c`）
+
+- 现象：SLEEP 期间收到 STB 的完整 RC-TRANS（`PackIndex=0`，118 B，CRC `0x3417`）；按键唤醒后只有 `CAT1 init start/OK`，没有 `CAT1 power ON`/`boot done setup UDP`/UDP 上报，该帧丢失。
+- 根因：唤醒路径直接 `rc_cat1_init()`，其中清零 `s_pending_tlv`/`s_manual_tag01_pending`；LTE 仍断电，poll 因无 pending 不上电，绕过了 `rc_cat1_power_up()` 原有的 pending 保存/恢复。
+- 改法：`rc_cat1_init()` 自己快照并在初始化完成后恢复 `s_pending_tlv`、`s_pending_tlv_len`、`s_pending_pack_index`、`s_manual_tag01_pending`，其他 CAT1 运行态照常复位；`rc_cat1_power_down()` 仍在断电前显式清理。`rc_cat1_power_up()` 删除重复快照，依赖 init 保留 pending。
+- 验证：`test_manual_upgrade_check.py` 新增真实 init 编译用例（保留离线 pending 与缓冲、复位运行态、冷启动干净），`test_battery.py`、`test_base_merge.py`、`test_gatt_rt.py`、`check_static.py` PASS。构建：Keil 0 error 0 warning；`ble.bin` **197904 B**，Code 181648 / RO-data 8960 / RW-data 10004 / ZI-data 28228；`ER_IROM1` 结束 `0x01031A40`，`RW_IRAM0` 结束 `0x20003FC8`，`RW_IRAM1` 结束 `0x2000BBE0`，`MCU_STACK` 结束 `0x2000C000`；SHA256 `0004B64000FC460C2191E502D194EBBD71B637CC85D4CB1B0A287B5836EB6CE4`。
+- 待上板：SLEEP 中收到 RC-TRANS 后按键唤醒，应出现 `CAT1 power ON: restored pending TLV pack=0x...`、boot done、UDP ready 并上报；无 pending 的普通唤醒仍不打开 CAT1。BLE 已连接时普通按键/语音键不自报 Tag10 是设计行为。
+
+### 2026-12-28 唤醒慢链路周期重试工作参数，K16 按住等待延长到 8 s（`ble_gap.c` / `app_voice_ctrl.c`）（周期重试已撤回，见下节）
+
+> 周期重试实机失败：STB 始终不回报 GAP，重试持续到 STANDBY，已删除；仅保留 8 s 等待与日志。
+
+- 上一项实机已验证：`08:30:23` STANDBY 退出时恢复 pending `PackIndex=0x0D`，`CAT1 power ON: restored pending TLV` → boot done → UDP ready 后正常断电。
+- 唤醒语音实测：`08:34:25.600` SLEEP 唤醒首按 K16，`27.252` 因 1.5 s 超时 `start blocked: slow BLE`，`28.517` 松键；`31.640` 才收到 `GAP conn upd intv=9 lat=0`（约 6 s）。第二按才启动且 `drop=0`。确认是慢链路/STB 回报延迟，不是堆。
+- 改动：工作参数请求发出后无 GAP 回报时每 `CONN_UPDATE_RETRY_MS=900 ms` 自动重试，收到 GAP 回报撤销重试定时器；新增日志 `[GAP] conn upd request sent, retry in 900 ms without result`。`VOICE_LINK_WAIT_MS` 1500→**8000**；按住期间链路就绪立即开录并打印 `[VOICE] slow BLE ready after <ms> ms`，松键打印 `slow BLE wait canceled by release` 并取消，8 s 超时仍不补开。
+- 验证：`test_base_merge.py` 扩展 lifecycle（重试定时器自动重挂、900 ms 再次请求、成功回报撤销）和 voice_control（长等待恢复/松键取消/8 s 超时）通过；`test_manual_upgrade_check.py`、`check_static.py` PASS。构建：Keil 0 error 0 warning；`ble.bin` **198140 B**，Code 181888 / RO-data 8960 / RW-data 10004 / ZI-data 28228，`ER_IROM1` `0x01031B30`；SHA256 `3C6169A2C7D3D5A9493DB3F36B2402AA9FE844E5BBD37295895504C1071E4A8C`；未新增静态 RAM。
+- 待上板：SLEEP 唤醒首按 K16 并保持，看重试是否使 GAP 提前在松键前完成；若无 `start blocked` 且出现 `slow BLE ready after ...` 则首按恢复。若仍 ~6 s 才恢复且用户已松键，则需改休眠也保持语音可用间隔并实测功耗，或由 STB 加快接受工作参数。
+
+### 2026-12-28 撤回周期重试；待机/休眠改 18.75ms/lat100，唤醒首按直接可用语音间隔（`pm_config.h` / `ble_gap.c` / `pm_standby.c`）（已调为15ms，见下节）
+
+- 09:00 实机：SLEEP 唤醒 K16 后每 900 ms `[GAP] conn upd request sent...` 持续到 STANDBY，始终没有 `[GAP] conn upd result`；8 s 长按仍 `start blocked`，后续短按均松键取消。周期 `le_conn_update` 会阻止 STB 完成更新，已完全撤回重试，仅保留 `VOICE_LINK_WAIT_MS=8000` 及日志。
+- 最终方案：待机/保持连接休眠参数由 `50ms/lat100` 改为 **18.75ms/lat100**（`PM_STANDBY_CONN_INTV_MIN/MAX=0x0F`，仍在 GY/T 407 的 5～50ms 内）。间隔≤23.75ms，唤醒首按 K16 可直接开录，不必等 STB 用数秒接受 `50ms→10ms`。`ble_gap_schedule_working_restore()` 对 GAP 已确认且≤19 的缓存（如15）保留，仍后台请求10ms/lat0；未知0或慢值>19仍清0等待新回报。`last_good` 仍只在10ms/lat0时保存，不保存18.75ms/lat100。
+- 功耗：空载有效监听从 `(100+1)×50ms=5.05s` 变为 `(100+1)×18.75ms≈1.89s`，接收机会约 **2.67倍**，待机/保持连接休眠电流必须实测。监管超时1200仍满足 `(100+1)×18.75ms×2≈3.79s < 12s`。
+- 验证：`test_standby.c`、`test_ble_lifecycle.c`（慢缓存清0/确认15保留即就绪/单次请求无周期重发）、`test_voice_control.c` 全通过；`test_base_merge.py`、`test_manual_upgrade_check.py`、`check_static.py` PASS。构建：Keil 0 error 0 warning；`ble.bin` **198020 B**，Code 181764 / RO-data 8960 / RW-data 10004 / ZI-data 28228，`ER_IROM1` `0x01031AB4`；SHA256 `C0244661C02AF437CC94747203F23F284510452FEADA9DCA3BF69C2945DB46D4`；未新增静态 RAM。
+- 待上板：进 STANDBY 应出现 `GAP conn upd result ... intv=15(18.75ms) lat=100`（或回退≤19）；SLEEP 唤醒首按 K16 应直接 `start subscribed=1` 且语音正常，无周期重试/`start blocked`。同时实测待机/保持连接休眠电流、语音 `drop/heap/acl`。若 STB 回退>19或拒绝待机请求，则仍会等待/超时，需再按日志调整。
+
+### 2026-12-28 18.75ms 首版唤醒立即可录但首句丢54帧；曾缩到 15ms/lat100 试验，实测无收益已回退18.75ms（`pm_config.h` / `pm_standby.c`）
+
+- **最终：15ms 试验上板仍 `drop=54 heap=54`、`first_heap_ms=460`，且待机接收机会比18.75ms多25%，已回退 `PM_STANDBY_CONN_INTV_MIN/MAX=0x000F`（18.75ms）/lat100。** 以下为15ms试验记录：
+
+- 09:07 实机（18.75ms 版）：SLEEP 唤醒 K16 立即 `[VOICE] start subscribed=1 mtu=259`，无周期重试/无 slow 等待，首按已可开录。但首句长语音在 `GAP conn upd intv=9 lat=0`（唤醒后约2.27s）前只有约101帧/s承载，2.27s累计少约54帧被堆保护丢弃：`submit=462 drop=54 heap=54 gap=0 err=0 maxblk=1024`，`first_heap_ms=1539 acl=2/6/1`；之后三句 `submit=696/351/284` 全部 `drop=0 heap=0`。
+- 调整：待机/保持连接休眠间隔 18.75ms→**15ms**（`PM_STANDBY_CONN_INTV_MIN/MAX=0x000C`），latency100/timeout1200不变，仍≤23.75ms语音门槛且符合GY/T 407的5～50ms。连接事件密度提高约25%，目标在 STB 完成10ms/lat0更新前也覆盖125帧/s；空载有效监听约 `(100+1)×15ms≈1.52s`，电流需实测（相对最早50ms/lat100约3.33倍接收机会）。
+- 验证：`test_standby.c` 断言 `intv=12/lat100`，`test_ble_lifecycle.c` 以 `s_conn_interval=12` 验证唤醒保留即就绪；`test_base_merge.py`、`check_static.py` PASS。构建：Keil 0 error 0 warning；`ble.bin` **198020 B**，Code 181764 / RO-data 8960 / RW-data 10004 / ZI-data 28228，`ER_IROM1` `0x01031AB4`；SHA256 `21FCD3E1E83B1CF1B9DE1BA580953CA3DD3DE3EEEA061F2777C7C87AB851D1E8`。
+- 待上板：重复 SLEEP 唤醒立刻长按 K16，确认 STANDBY 动作为 `intv=12(15.00ms) lat=100`（或≤19回退），首句 `[VOICE] end` 的 `drop/heap` 从54降到0或明显减少、`malloc fail`消失，后续保持0丢；同时测待机和保持连接 SLEEP 电流。若仍短暂丢帧再评估更短间隔或更低latency并权衡功耗。

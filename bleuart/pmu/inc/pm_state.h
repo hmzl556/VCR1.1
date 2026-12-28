@@ -10,7 +10,7 @@
  *        ↓                               ↓
  *     SILENT ──超时无按键──→ SLEEP    RECONNECTING
  *        │                      │         │
- *   K7+K23 组合键          按键唤醒   连接成功/超时→SLEEP
+ *   K7+K23配对/K7+K19 APP  按键唤醒   连接成功/超时→SLEEP
  *        │                 (无绑定)        ↓
  *        ↓                      │      WORKING ←──按键/数据── STANDBY
  *    PAIRING ←─────────────────┘        │    \────无业务──→/    │
@@ -45,7 +45,7 @@ extern "C" {
  * @note   六个显式状态，覆盖遥控器全生命周期
  */
 typedef enum {
-    PM_STATE_PAIRING      = 0,  /* 配对态：可发现可连接广播，等待新设备配对     */
+    PM_STATE_PAIRING      = 0,  /* 可发现可连接广播：等待新设备配对，或等待手机 APP 只连接不配对 */
     PM_STATE_RECONNECTING = 1,  /* 回连态：不可发现可连接广播，等待已知设备回连 */
     PM_STATE_WORKING      = 2,  /* 工作态：已连接，全功能运行，小连接间隔          */
     PM_STATE_STANDBY      = 3,  /* 待机态：已连接但无业务，大连接间隔省电          */
@@ -120,6 +120,9 @@ void pm_notify_connected(void);
  * @brief  通知 PM 状态机：BLE 连接已断开
  * @note   在 GAP 断连回调（ble_gap_disconnected）中调用。
  *         自动根据绑定状态决定进入 PAIRING 或 RECONNECTING。
+ *         APP 只连接模式等待手机期间仍进 PAIRING，避免触发时断开旧 STB 链路
+ *         被切到 RECONNECTING 而停掉可发现广播；手机断开后由 GAP 先退出该模式，
+ *         再按原有 STB 绑定走 RECONNECTING。
  */
 void pm_notify_disconnected(void);
 

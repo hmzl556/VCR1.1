@@ -65,6 +65,13 @@ void udp_ota_on_tag11_task(uint16_t sw,uint16_t packets);
 static void cat1_cellinfo_request(void){}
 static uint8_t mock_cellinfo_busy;
 static uint8_t cat1_cellinfo_busy(void){return mock_cellinfo_busy;}
+/* 充电指示由 tools/test_charge.py 用实际源码验证；休眠/待机回归这里打桩。 */
+static void bat_charge_poll(void){}
+static void bat_charge_gpio_init(void){}
+static uint8_t mock_charge_full_timer;
+static uint8_t bat_charge_full_timer_active(void){return mock_charge_full_timer;}
+static uint8_t mock_charge_debounce;
+static uint8_t bat_charge_debounce_pending(void){return mock_charge_debounce;}
 #define EXTI_LINE13 8192u
 #define SET 1u
 #define RESET 0u
@@ -87,6 +94,8 @@ void KEYSCAN_ClearInterrupt(void);
 void DMA_ClrIntPendingBit(unsigned flags,void *dma);
 void IWDG_ReloadKey(void);
 void ble_adv_stop(void);
+bool ble_gap_app_connect_active(void);
+uint8_t ble_rc_svc_pending_unpair(void);
 void ble_gap_process_disconnect_pending(void);
 void le_conn_destory(peer_t p);
 void br_sleep(void);
@@ -100,8 +109,9 @@ static void delay_n_10us(unsigned n){(void)n;}
 '''
  (p/'real_pm_state.h').write_text((r/'bleuart/pmu/inc/pm_state.h').read_text(encoding='utf-8-sig'), encoding='utf-8')
  (p/'mock_merge.h').write_text(common)
- for name in ['br1601x.h','gmem.h','co_printf.h','br_timer.h','udp_ota.h','pm_state.h','gap.h','ble_gap.h','userhard.h','rcc.h','ble_adv.h','FreeRTOS.h','task.h','exti.h','pwr.h','cs_core.h','iwdg.h','keyscan.h','misc.h','dma.h','rtc.h','app_audio_pcm.h','app_keyscan.h','ble_hid_kbd.h','app_voice_ctrl.h']:
+ for name in ['br1601x.h','gmem.h','co_printf.h','br_timer.h','udp_ota.h','pm_state.h','gap.h','ble_gap.h','userhard.h','rcc.h','ble_adv.h','FreeRTOS.h','task.h','exti.h','pwr.h','cs_core.h','iwdg.h','keyscan.h','misc.h','dma.h','rtc.h','app_audio_pcm.h','app_keyscan.h','ble_hid_kbd.h','app_voice_ctrl.h','ble_rc_svc.h']:
   (p/name).write_text('#include "mock_merge.h"\n')
+ (p/'bat_adc.h').write_text('#include "mock_merge.h"\nuint8_t bat_get_level_percent(void);\n')
  # Test the timer functions actually compiled from main.c, without replacing
  # their implementation with a handwritten host equivalent.
  main=(r/'bleuart/src/main.c').read_text(encoding='utf-8-sig')
@@ -112,11 +122,13 @@ static void delay_n_10us(unsigned n){(void)n;}
  gap=(r/'bleuart/src/ble_gap.c').read_text(encoding='utf-8-sig')
  one=gap[gap.index('static uint32_t s_cccd_retry_tid'):gap.index('// 连接参数更新完成回调')]
  two=gap[gap.index('void ble_gap_connected('):gap.index('static void ble_conn_read_rssi(')]
+ upd=gap[gap.index('static void ble_gap_conn_update_cmpl'):gap.index('static gap_ev_cbk_t')]
  pairing=gap[gap.index('#define PAIRING_LED_FAST_MS'):]
+ pairreq=gap[gap.index('void ble_peer_pair_req('):gap.index('void ble_gap_mtu_exchange(')]
  rc=(r/'bleuart/cat1/cat1/ble_rc_svc.c').read_text(encoding='utf-8-sig')
  cache=rc[rc.index('void ble_rc_svc_clear_conf_cache('):]
  cache=cache[:cache.index('\n}')+2]
- (p/'actual_ble_lifecycle.c').write_text(one+two+cache+'\n'+pairing,encoding='utf-8')
+ (p/'actual_ble_lifecycle.c').write_text(one+two+upd+pairreq+cache+'\n'+pairing,encoding='utf-8')
  voice=(r/'bleuart/src/app_voice_ctrl.c').read_text(encoding='utf-8-sig')
  (p/'actual_voice_control.c').write_text(voice[voice.index('#define VOICE_LINK_RETRY_MS'):],encoding='utf-8')
 

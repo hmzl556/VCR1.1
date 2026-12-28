@@ -59,10 +59,19 @@ static void configure(void)
     TIM_ICInit(TIM3,&ic);NVIC_SetPriority(TIM3_IRQn,3);
 }
 static void reset_frame(uint32_t now){ir_capture_init(s_capture,now,1);s_error=0;}
+uint8_t ir_learn_last_start_error(void)
+{
+    return s_active ? (uint8_t)IR_LEARN_START_ACTIVE : s_error;
+}
 bool ir_learn_start(void)
 {
-    if(s_active || !ir_key_learnable(s_target) || udp_ota_session_busy() || ir_tx_pending() || cat1_modem_is_busy())return false;
-    ir_learn_discard();s_capture=app_heap_alloc(sizeof(*s_capture));if(!s_capture)return false;
+    if(s_active)return false;
+    if(!ir_key_learnable(s_target)){s_error=IR_LEARN_START_TARGET;return false;}
+    if(udp_ota_session_busy()){s_error=IR_LEARN_START_OTA;return false;}
+    if(ir_tx_pending()){s_error=IR_LEARN_START_TX_BUSY;return false;}
+    if(cat1_modem_is_busy()){s_error=IR_LEARN_START_MODEM_BUSY;return false;}
+    ir_learn_discard();s_capture=app_heap_alloc(sizeof(*s_capture));
+    if(!s_capture){s_error=IR_LEARN_START_NO_MEMORY;return false;}
     configure();s_high=0;TIM_SetCnt(TIM3,0);TIM3->STS=0;
     reset_frame(0);s_retry_count=0;s_overcapture_count=0;s_retry_errors=0;s_fail_logged=0;
     s_start_ms=app_now_ms();s_active=true;

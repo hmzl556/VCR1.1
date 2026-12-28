@@ -4,8 +4,14 @@
 #include "gap.h"
 #include "rc_protocol.h"
 
-// 初始化 RC GATT 服务（19ee51a4）及五个特征
+// 初始化 RC GATT 服务（19ee51a4）：5 个私有 RC 特征 + GY/T 407-2024 表 A.1 遥控器侧 8 个特征（不含 a076）
 int ble_rc_svc_init(void);
+
+// 主循环轮询：延迟执行 a083 解除配对
+void ble_rc_svc_poll(void);
+
+// a083 已收到写 1、等待主循环执行解配（供休眠循环决定是否提前唤醒）
+uint8_t ble_rc_svc_pending_unpair(void);
 
 // 获取当前连接对端（供 RC-STATUS Notify 使用）
 peer_t ble_rc_svc_get_peer(void);

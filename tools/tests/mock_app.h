@@ -23,16 +23,20 @@ static char hid_order[64];static unsigned hid_order_len;
 #define COMBO_UNPAIR_LED_MIN_MS 2000u
 #define COMBO_UNPAIR_TIMEOUT_MS 30000u
 static bool g_pairing_active;
+static bool app_connect_mock;
 static unsigned modem_busy;
 static unsigned cat1_modem_is_busy(void){return modem_busy;}
 static void cs_schedule(void){}
 static void *ble_gap_get_peer(void){return connected?(void*)1:NULL;}
-static void ble_gap_clear_bonding_info(void){++bond_clears;}
+static void ble_gap_clear_bonding_info(void){++bond_clears;g_pairing_active=false;app_connect_mock=false;}
 static void ble_gap_pairing_led_restart(void){}
 /* 已连接+已绑定时再按配对组合键：保持原配对，蓝灯慢闪两下。默认未绑定（bonded_count=0）。 */
-static unsigned bonded_count;
 static unsigned led_ok_calls;
 static void ble_gap_pairing_led_ok(void){++led_ok_calls;}
+static unsigned bonded_count;
+static unsigned app_connect_calls;
+static void ble_gap_app_connect_begin(void){++app_connect_calls;g_pairing_active=true;app_connect_mock=true;}
+static bool ble_gap_app_connect_active(void){return app_connect_mock;}
 static uint8_t peer_bonded_count(void){return (uint8_t)bonded_count;}
 static void ble_adv_start_pairing(void){++adv_pair_calls;}
 static void ble_adv_start_wakeup(void){++wakeup_calls;}
@@ -59,8 +63,10 @@ static uint8_t rc_cat1_request_upgrade_check(void){++manual_check_calls;return 1
  * 注意：ir_send_low_battery 的桩放在 test_keys.c，因为 test_tx 编译真实的
  * ir_key_map.c，若在此定义会重复。 */
 static uint8_t bat_low_mock;
+static uint8_t bat_charge_mock;
 static unsigned vendor_lowbat_calls;
 static uint8_t vendor_lowbat_ok;
 uint8_t bat_is_low(void){return bat_low_mock ? 1u : 0u;}
+uint8_t bat_charge_active(void){return bat_charge_mock ? 1u : 0u;}
 bool hid_kbd_send_low_battery_kbd(void){++vendor_lowbat_calls;return vendor_lowbat_ok!=0u;}
 #endif

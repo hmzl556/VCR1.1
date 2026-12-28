@@ -152,8 +152,8 @@ static void pm_enter_sleep(pm_state_t prev_state)
 
     PM_LOG("Enter SLEEP state - prep sleep mode");
 
-    /* 配对会话随休眠结束: 清除组合键配对标志, 否则唤醒后广播重启
-     * 会误发配对广播 (实测: 配对态进休眠, 唤醒后直接回到配对广播) */
+    /* 配对/APP 连接会话随休眠结束: 清除组合键标志, 否则唤醒后广播重启
+     * 会误发配对/可发现广播 (实测: 配对态进休眠, 唤醒后直接回到配对广播) */
     g_pairing_active = false;
 
     /* 仅在尚未应用待机参数时请求 50ms/lat100。从 STANDBY 进入时参数已是待机值，
@@ -176,6 +176,8 @@ static void pm_enter_sleep(pm_state_t prev_state)
 
     /*
      * 休眠唤醒后：CAT1 UART/模组状态已在 sleep 流程中关闭，需重新初始化；
+     * rc_cat1_init() 会保留睡眠期间 BLE 收到的 RC-TRANS/人工检查 pending，
+     * 主循环检测到待发数据后再给 CAT1 上电。
      * pm_wakeup_entry() 优先判断连接是否仍在：仍连接→WORKING；
      * 睡眠期间断链→按绑定切 RECONNECTING/SILENT 并刷新 PM 计时。
      * bleAdvStat 保持 0xa6 (见 pm_sleep.c): 复用现有 BLE 栈,
@@ -525,6 +527,13 @@ void pm_notify_disconnected(void)
      * 唤醒后由 pm_wakeup_entry 按无连接 + 绑定状态走回连/静默 */
     if (g_pm_state == PM_STATE_SLEEP) {
         PM_LOG("Disconnect during SLEEP, ignore (wakeup decides)");
+        return;
+    }
+
+    /* APP 键值下载连接模式等待手机期间：触发时主动断开的原 STB 连接不能把状态
+     * 切到回连（否则会重发回连广播）；保持配对/可发现广播态继续等待手机连接。 */
+    if (ble_gap_app_connect_active()) {
+        pm_state_transition(PM_STATE_PAIRING);
         return;
     }
 

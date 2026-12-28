@@ -23,6 +23,9 @@ LR_IROM1 0x01004000 0x00037000    {    ; APP1 @ 0x01004000, 220KB
     udp_ota.o (+ZI +RW)
     rc_hs.o (+ZI +RW)          ; 绑定握手：RNG/去重环约 60B，放 IRAM0 余量
     gmem.o (+ZI +RW)           ; app_now_ms 32 位时基扩展 + 原 3 个全局标志（约 22B）
+    bat_adc.o (+ZI +RW)        ; 电量缓存 + PB0/CHRG 充电状态机（约 48B）
+    userhard.o (+ZI +RW)       ; LED 仲裁（正常请求 + 充电覆盖）
+    task_ble.o (+ZI +RW)       ; 待机满电蓝灯 1s 唤醒定时器（约 8B）
   }
   RW_IRAM1 0x20004000 0x00007BE0  {    ; stop before crash record @ BBE0
    .ANY (+RW,+ZI,IRAM1)

@@ -20,26 +20,33 @@ namespace VcrHexMerge
             if (args.Length > 0 && string.Equals(args[0], "--merge", StringComparison.OrdinalIgnoreCase))
             {
                 string logPath = null;
+                string binPath = null;
                 for (int i = 4; i + 1 < args.Length; i++)
                 {
                     if (string.Equals(args[i], "--log", StringComparison.OrdinalIgnoreCase))
                         logPath = args[i + 1];
+                    else if (string.Equals(args[i], "--bin", StringComparison.OrdinalIgnoreCase))
+                        binPath = args[i + 1];
                 }
 
                 if (args.Length < 4)
                 {
-                    WriteLog(logPath, "ERROR 用法：--merge <boot.hex> <app.hex> <output.hex> [--log <logfile>]"
+                    WriteLog(logPath, "ERROR 用法：--merge <boot.hex> <app.hex> <output.hex> [--bin <output.bin>] [--log <logfile>]"
                         + Environment.NewLine);
                     return 2;
                 }
 
                 try
                 {
-                    MergeResult result = HexMerger.MergeFiles(args[1], args[2], args[3]);
+                    if (string.IsNullOrEmpty(binPath)) binPath = Path.ChangeExtension(args[3], ".bin");
+                    MergeResult result = HexMerger.MergeFiles(args[1], args[2], args[3], binPath);
                     WriteLog(logPath, "OK merged="
                         + result.MergedDataBytes.ToString(CultureInfo.InvariantCulture)
                         + " segments=" + result.SegmentCount.ToString(CultureInfo.InvariantCulture)
-                        + " sha256=" + result.Sha256 + Environment.NewLine);
+                        + " sha256=" + result.Sha256
+                        + " bin=" + result.BinOutputPath
+                        + " bin_bytes=" + result.BinFileLength.ToString(CultureInfo.InvariantCulture)
+                        + " bin_sha256=" + result.BinSha256 + Environment.NewLine);
                     return 0;
                 }
                 catch (Exception ex)

@@ -38,8 +38,7 @@ static void check_frame(uint32_t frame)
 int main(void)
 {
     uint16_t out[80], before[80];
-    unsigned cmd, toggle, i, mapped = 0u;
-    uint8_t code;
+    unsigned cmd, toggle;
     memset(out, 0xA5, sizeof(out)); memcpy(before, out, sizeof(out));
     assert(!ir_rc6_encode(0u, NULL, 80u));
     assert(!ir_rc6_encode(0u, out, 79u));
@@ -47,26 +46,6 @@ int main(void)
     for (cmd = 0u; cmd < 256u; ++cmd)
         for (toggle = 0u; toggle < 2u; ++toggle)
             check_frame(ir_rc6_gehua_frame((uint8_t)cmd, toggle != 0u));
-    /* 丝印号 K1..K29 中，歌华 V2.5 有定义的共 20 个（含 10 个数字键） */
-    for (i = 1u; i <= 29u; ++i)
-        if (ir_rc6_gehua_command((uint8_t)i, &code)) ++mapped;
-    assert(mapped == 23u);
-    assert(ir_rc6_gehua_command(2u, &code) && code == 0x0C);   /* K2 机顶盒电源 */
-    assert(ir_rc6_gehua_command(3u, &code) && code == 0x5C);   /* K3 确定 */
-    assert(ir_rc6_gehua_command(19u, &code) && code == 0x0A);  /* K19 返回 */
-    assert(!ir_rc6_gehua_command(1u, &code));   /* K1 电视电源：歌华无此键 */
-    assert(!ir_rc6_gehua_command(11u, &code));  /* K11 回看 */
-    assert(!ir_rc6_gehua_command(12u, &code));  /* K12 电视机业务 */
-    assert(!ir_rc6_gehua_command(14u, &code));  /* K14 静音：歌华 V2.5 无此键 */
-    assert(!ir_rc6_gehua_command(16u, &code));  /* K16 语音 */
-    assert(!ir_rc6_gehua_command(23u, &code));  /* K23 机顶盒业务 */
-    assert(!ir_rc6_gehua_command(30u, &code));   /* 越界 */
-    assert(!ir_rc6_gehua_command(255u, &code));
-    /* 数字 0~9 -> 0x00~0x09，数字0 不能因为码值 0 而被当成无效 */
-    assert(ir_rc6_gehua_command(29u, &code) && code == 0x00);
-    assert(ir_rc6_gehua_command(15u, &code) && code == 0x01);  /* K15 数字1 */
-    assert(ir_rc6_gehua_command(28u, &code) && code == 0x09);  /* K28 数字9 */
-    assert(!ir_rc6_gehua_command(4u, NULL));
-    puts("RC6 encoder: 512 command/toggle round trips, header, trailer, 39960us, 23 mapped silk keys incl. digits 0-9, unmapped rejection PASS");
+    puts("RC6 encoder: 512 command/toggle round trips, header, trailer, 39960us PASS");
     return 0;
 }

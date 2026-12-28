@@ -10,7 +10,9 @@
 #include "gmem.h"
 
 #define VOICE_LINK_RETRY_MS 600U
-#define VOICE_LINK_WAIT_MS  1500U
+/* 待机/休眠使用语音可用的 18.75ms/lat100，唤醒通常可直接开录；若对端未接受而仍是
+ * 慢链路，按住期间最多等 8s，GAP 就绪后自动开录，松键由 STOP 立即取消。 */
+#define VOICE_LINK_WAIT_MS  8000U
 
 static QueueHandle_t s_voice_cmd_queue = NULL;
 static StaticQueue_t s_voice_cmd_queue_struct;
@@ -80,6 +82,9 @@ void voice_ctrl_process_pending(void)
                 s_voice_link_wait = 1U;
             }
         } else if (cmd == VOICE_CMD_STOP) {
+            if (s_voice_link_wait != 0U) {
+                co_printf("[VOICE] slow BLE wait canceled by release\r\n");
+            }
             s_voice_link_wait = 0U;
             Audio_Pcm_Stop();
         }
@@ -95,6 +100,7 @@ void voice_ctrl_process_pending(void)
             co_printf("[VOICE] start blocked: slow BLE\r\n");
         } else if (ble_gap_voice_interval_ready()) {
             s_voice_link_wait = 0U;
+            co_printf("[VOICE] slow BLE ready after %u ms\r\n", (unsigned)elapsed);
             Audio_Pcm_Start();
         } else if (s_voice_link_wait == 1U && elapsed >= VOICE_LINK_RETRY_MS) {
             s_voice_link_wait = 2U;

@@ -66,13 +66,14 @@ namespace VcrFactory {
     internal static class Program {
         [STAThread] static void Main(string[] args) {
             if((args.Length==2 && (args[0]=="--form-preview" || args[0]=="--arm-preview" ||
-                args[0]=="--debug-preview" || args[0]=="--disconnect-preview")) ||
+                args[0]=="--debug-preview" || args[0]=="--disconnect-preview" || args[0]=="--message-preview")) ||
                 ((args.Length==2 || args.Length==3) && args[0]=="--flash-preview")) {
                 Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
                 Form preview;
                 if(args[0]=="--debug-preview") preview=MainForm.CreateDebugConfirmation();
                 else if(args[0]=="--arm-preview") preview=MainForm.CreateArmConfirmation();
                 else if(args[0]=="--disconnect-preview") preview=MainForm.CreateDisconnectNotice();
+                else if(args[0]=="--message-preview") preview=MainForm.CreateMessageNotice("提示","请选择Dongle串口。");
                 else {
                     var main=new MainForm();
                     if(args[0]=="--form-preview")main.ShowTestTab();
@@ -184,13 +185,14 @@ namespace VcrFactory {
                     Require(form.TestContentSplitters(),"Splitter layout");
                     Require(form.TestAudioMetricFields(),"Audio metric fields");
                     Require(form.TestFactoryWithoutSmp());
-                    Require(form.TestIrBridgeHandshake());
+                    Require(form.TestIrBridgeHandshake(),"IR send/receive workflow");
                 }
                 using(var form=new MainForm(profile)) Require(form.TestSelectedProjectOrder());
                 using(var form=new MainForm(profile)) Require(form.TestCancelKeyTest(),"Cancel key test");
                 using(var form=new MainForm(profile)) Require(form.TestRecordingDuration(),"Recording duration");
                 using(var form=new MainForm(profile)) Require(form.TestVoiceDetails(),"Per-attempt voice details");
                 using(var form=new MainForm(profile)) Require(form.TestScanConnectionAndAutoArm());
+                using(var form=new MainForm(profile)) Require(form.TestPortNotice(),"Dongle port notice");
                 using(var form=new MainForm(profile)) Require(form.TestConfirmedClose(),"Close confirmation");
                 using(var form=new MainForm(profile)) Require(form.TestV04());
                 using(var form=new MainForm(profile)) {
@@ -220,7 +222,6 @@ namespace VcrFactory {
         const string UiFontFamily="Microsoft YaHei UI";
         const int DefaultDeviceColumnWidth=290;
         const int DividerWidth=10;
-        const int ScanSeconds=20;
         const string ConfigureConnectionInterval="AT+CONNPARAM=8,8,0,800";
         const int DisconnectSeconds=6;
         readonly ComboBox ports = new ComboBox();
@@ -418,7 +419,7 @@ namespace VcrFactory {
         }
         void TogglePort() {
             if(port!=null) { ClosePort(); return; }
-            if(ports.SelectedIndex<0) { MessageBox.Show("请先选择开发板串口。"); return; }
+            if(ports.SelectedIndex<0) { using(var dialog=CreateMessageNotice("提示","请选择Dongle串口。")) ShowFactoryDialog(dialog); return; }
             try { port=new SerialPort(ports.Text,115200,Parity.None,8,StopBits.One); port.ReadTimeout=100; port.WriteTimeout=1000; port.Handshake=Handshake.None; port.Open(); port.DiscardInBuffer(); buffer=new WireBuffer(); status.Text="识别 Dongle…"; Send("AT+VCRFT?"); }
             catch(Exception ex) { status.Text=ex.Message; ClosePort(); }
         }
@@ -537,10 +538,11 @@ namespace VcrFactory {
         }
         void PollScan(TimeSpan elapsed) {
             if(!scanning || pending.Length!=0)return;
-            int elapsedSeconds=(int)Math.Min(Math.Floor(elapsed.TotalSeconds),ScanSeconds);
-            string progress="正在扫描 "+elapsedSeconds+"/"+ScanSeconds+" 秒";
+            int scanSeconds=limits.ScanSeconds;
+            int elapsedSeconds=(int)Math.Min(Math.Floor(elapsed.TotalSeconds),scanSeconds);
+            string progress="正在扫描 "+elapsedSeconds+"/"+scanSeconds+" 秒";
             if(status.Text!=progress)status.Text=progress;
-            if(elapsedSeconds==ScanSeconds)Send("AT+SCAN=0");
+            if(elapsedSeconds==scanSeconds)Send("AT+SCAN=0");
         }
         internal static string ReadDongleVersion(string line) {
             const string prefix="+VCRFTVER:";
@@ -599,7 +601,7 @@ namespace VcrFactory {
                 }
                 if(cmd==ConfigureConnectionInterval && connecting)SendConnect();
             } else if(line.StartsWith("ERROR:") && pending.Length!=0) {
-                string cmd=pending; pending=""; status.Text=cmd+" / "+line; FactoryAck(cmd,false);
+                string cmd=pending; pending=""; status.Text=cmd+" / "+line; FactoryAck(cmd,false,line);
                 if(cmd=="AT+VCRFT?") { ClosePort(); return; }
                 if(cmd==ConfigureConnectionInterval) {
                     connecting=false;
@@ -643,6 +645,21 @@ namespace VcrFactory {
             UpdateControls();
         }
 
+        internal bool TestPortNotice() {
+            using(var dialog=CreateMessageNotice("提示","请选择Dongle串口。")) {
+                var text=FindControl(dialog,delegate(Control c){return c is Label && c.Text=="请选择Dongle串口。";});
+                var ok=FindControl(dialog,delegate(Control c){return c is Button && c.Text=="确定";});
+                return dialog.Font.Size==12F && text!=null && ok!=null;
+            }
+        }
+        static Control FindControl(Control root,Predicate<Control> match) {
+            foreach(Control child in root.Controls) {
+                if(match(child))return child;
+                var found=FindControl(child,match);
+                if(found!=null)return found;
+            }
+            return null;
+        }
         internal bool TestConfirmedClose() {
             using(var dialog=CreateDisconnectNotice()) {
                 var confirm=(Button)dialog.AcceptButton;

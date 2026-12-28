@@ -15,8 +15,8 @@ if (!(Test-Path -LiteralPath $project)) {
     & $Python (Join-Path $PSScriptRoot 'prepare.py') $Sdk $stage --debug-template (Join-Path $repo 'bleuart\prj\ble_dtss.uvoptx')
     if ($LASTEXITCODE -ne 0) { throw 'SDK preparation failed' }
 }
-& $Python (Join-Path $PSScriptRoot 'ir_bridge_patch.py') $stage
-if ($LASTEXITCODE -ne 0) { throw 'IR probe bridge patch failed' }
+& $Python (Join-Path $PSScriptRoot 'ir_board_patch.py') $stage
+if ($LASTEXITCODE -ne 0) { throw 'VCR1-IR board patch failed' }
 if (!$FlashAlgorithm -and $Sdk) {
     $FlashAlgorithm = Join-Path $Sdk 'demo\ble\dt_sdk\tools\dfu\Image\Image\BR1601A01_Download_Tool\JLink_V632\Devices\Barrot\BR1601A01.FLM'
 }

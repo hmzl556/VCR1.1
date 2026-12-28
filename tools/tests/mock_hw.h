@@ -96,8 +96,9 @@ static bool upg_ctrl_target_save(uint8_t t){ctrl_target_mock=t;++ctrl_save_mock;
 static uint8_t ir_dl_mock;
 static uint8_t ir_dl_tv_only;
 static uint16_t ir_dl_seq_mock, ir_learn_seq_mock;
-static unsigned ir_dl_sent;
-static bool ir_dl_last_tv;
+static unsigned ir_dl_sent, ir_dl_repeats;
+static bool ir_dl_last_tv, ir_dl_rep_tv;
+static uint8_t ir_dl_rep_key, ir_dl_rep_idx;
 static bool ir_dl_available(uint8_t key, bool tv)
 {
     if (ir_dl_tv_only) { (void)key; return tv; }
@@ -115,7 +116,7 @@ static bool ir_dl_file_available(bool tv)
 static bool ble_key_file_available(void){return false;}
 static bool ir_dl_send(uint8_t key, bool tv){(void)key;ir_dl_last_tv=tv;++ir_dl_sent;return true;}
 static bool ir_dl_send_repeat(uint8_t key, bool tv, uint8_t idx)
-{(void)key;(void)idx;ir_dl_last_tv=tv;++ir_dl_sent;return true;}
+{ir_dl_last_tv=tv;++ir_dl_sent;++ir_dl_repeats;ir_dl_rep_key=key;ir_dl_rep_tv=tv;ir_dl_rep_idx=idx;return true;}
 /* 学习区序号：test_wave_store 直接用真实的 ir_wave_store.c，那里已有实现 */
 #ifndef MOCK_NO_WAVE_STORE_SEQ
 static uint32_t ir_wave_store_seq(void){return ir_learn_seq_mock;}

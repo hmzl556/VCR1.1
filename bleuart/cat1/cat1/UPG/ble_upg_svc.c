@@ -108,6 +108,8 @@ static void upg_chr_cbk(gatt_event_t event, void *context, void *param)
                 ws->st.auth_pending = 0u;
                 ws->st.reading = 0u;
             }
+            /* iPhone APP 退出下载页只取消 UPG 订阅、不断蓝牙；APP 只连接模式下主动断链。 */
+            ble_gap_app_connect_request_close();
         }
     }
 }

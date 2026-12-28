@@ -6,6 +6,7 @@
 #include "pm_config.h"
 #include "gap.h"
 #include "ble_gap.h"
+#include "bat_adc.h"
 #include "userhard.h"
 #include "gmem.h"
 #include <string.h>
@@ -63,7 +64,7 @@ void pm_conn_params_set_standby(void)
     if (peer == NULL) return;
     le_conn_update_t par;
     par.peer = peer;
-    // 设置待机态连接参数: 大间隔 + 最大延迟数
+    // 设置待机态连接参数: 语音可用间隔 18.75ms + 最大延迟数 100
     par.intv_min    = PM_STANDBY_CONN_INTV_MIN; 
     // 最大连接间隔
     par.intv_max    = PM_STANDBY_CONN_INTV_MAX;
@@ -112,9 +113,11 @@ void pm_standby_enter(void)
     GPIO_InitPeripheral(GPIOB,&gpio_lp);GPIO_ResetBits(GPIOB,GPIO_PIN_4);
     gpio_lp.Pin=GPIO_PIN_5;gpio_lp.GPIO_Mode=GPIO_MODE_INPUT;gpio_lp.GPIO_Pull=GPIO_PULL_UP;
     GPIO_InitPeripheral(GPIOB,&gpio_lp);
-    gpio_lp.Pin=GPIO_PIN_0|GPIO_PIN_6|GPIO_PIN_11|GPIO_PIN_12|GPIO_PIN_13;
+    /* PB0 是 TP4056 CHRG 输入，不能设为模拟脚；其余未用脚保持模拟省电。 */
+    gpio_lp.Pin=GPIO_PIN_6|GPIO_PIN_11|GPIO_PIN_12|GPIO_PIN_13;
     gpio_lp.GPIO_Mode=GPIO_MODE_ANALOG;gpio_lp.GPIO_Pull=GPIO_NO_PULL;
     GPIO_InitPeripheral(GPIOB,&gpio_lp);
+    bat_charge_gpio_init();
 
     /*
      * ★ 删掉 8ms SDK 定时器 (关键省电点):
@@ -122,8 +125,8 @@ void pm_standby_enter(void)
      *   常驻 pending。br_sleep() 按最近 pending sdk 定时器到期时间设睡眠时长,
      *   8ms 定时器在 → 每 8ms 被唤醒跑一遍主循环 → 平均 ~500µA
      *   (实测唤醒率 242Hz 的 500µA 态即此; 详见 main.c 的竞态修复注释)。
-     *   删掉后 br_sleep 睡到下一个硬件事件: BLE 连接事件(50ms 间隔 ×
-     *   latency 100 ≈ 最多 5s 一次)或按键 EXTI。待机态唯一任务阻塞在
+     *   删掉后 br_sleep 睡到下一个硬件事件: BLE 连接事件(18.75ms 间隔 ×
+     *   latency 100 ≈ 最多 1.89s 一次)或按键 EXTI。待机态唯一任务阻塞在
      *   br_sleep 里, FreeRTOS tick 冻结安全; 唤醒后 pm_standby_exit()
      *   里 sdk_timer_resume() 重建。
      */
@@ -161,6 +164,6 @@ void pm_standby_exit(void)
 
 void pm_standby_exit_for_sleep(void)
 {
-    /* 休眠保留连接时继续使用待机参数，直接沿用 50ms。 */
+    /* 休眠保留连接时继续使用待机参数，直接沿用 18.75ms/lat100。 */
     pm_standby_exit_common(0u);
 }

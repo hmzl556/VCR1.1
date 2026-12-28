@@ -4,7 +4,7 @@ import subprocess, tempfile
 r=Path(__file__).resolve().parents[1]
 s=(r/"bleuart/src/bat_adc.c").read_text(encoding="utf-8")
 constants=s[s.index("#define BAT_DIV_NUM"):s.index("/**")]
-functions=s[s.index("/* Preserve the existing"):]
+functions=s[s.index("/* Preserve the existing"):s.index("/* BEGIN: charge indicator")]
 mock=r'''#include <stdint.h>
 #include <assert.h>
 #include <stdio.h>
@@ -30,6 +30,7 @@ static void reset(void){
  unsigned i;
  lte=prepared=released=reads=fail_at=busy=ir=ota=0;now=0;g_audio_pcm_enabled=0;
  s_bat_level_display=100;s_bat_ema_q8=0;s_bat_valid=0;s_last_update_ms=0;
+ s_bat_mv=0;s_bat_sample_seq=0;s_bat_sample_request=0;
  bat_adc_restart_window();for(i=0;i<9;i++)sample[i]=700;
 }
 static void tick(unsigned ms){now+=ms;bat_adc_poll();}
@@ -88,7 +89,19 @@ int main(void){
  /* Unsigned elapsed time is safe across the 32-bit millisecond wrap. */
  reset();now=0xffffff80U;initial_set();assert(reads==27&&s_bat_valid);
  tick(60000);assert(reads==36);
- puts("battery: cache-only readers, 60s bound, power/quiet settling, trimmed groups/median, Q8 slow drift/endpoints, elapsed EMA, ADC failures/retry, voice/IR/AT/OTA guards, power/wake retention and clock wrap PASS");
+ /* Cached mV/sequence for charge UI; forced request bypasses 60s and re-arms once. */
+ reset();assert(!bat_get_cached_mv(&mv)&&bat_get_sample_seq()==0);
+ initial_set();
+ assert(bat_get_sample_seq()==1&&bat_get_cached_mv(&mv));
+ assert(mv==(700U*2470U)/470U);
+ for(i=0;i<9;i++)sample[i]=800;
+ old=reads;bat_adc_request_sample();tick(1);
+ assert(reads==old+9&&s_bat_sample_request==1);
+ tick(19);assert(reads==old+9);tick(1);tick(20);
+ assert(reads==old+27&&s_bat_sample_seq==2&&s_bat_sample_request==0);
+ assert(bat_get_cached_mv(&mv)&&mv==(800U*2470U)/470U);
+ tick(59999);assert(reads==old+27);tick(1);assert(reads==old+36); /* normal 60s cadence after forced refresh */
+ puts("battery: cache-only readers, 60s bound, power/quiet settling, trimmed groups/median, Q8 slow drift/endpoints, elapsed EMA, ADC failures/retry, voice/IR/AT/OTA guards, power/wake retention, cached mV/seq forced refresh and clock wrap PASS");
  return 0;
 }
 '''
@@ -104,4 +117,5 @@ ble=(r/"bleuart/src/task_ble.c").read_text(encoding="utf-8")
 assert ble.index("task_voice_process_once();") < ble.index("bat_adc_poll();") < ble.rindex("rc_cat1_poll();")
 bridge=(r/"bleuart/cat1/cat1/rc_cat1_bridge.c").read_text(encoding="utf-8")
 assert "LTE_EN_OFF();\n    bat_adc_restart_window();" in bridge
-assert "void rc_cat1_init(void)\n{\n    bat_adc_restart_window();" in bridge
+init_body = bridge.split("void rc_cat1_init(void)\n{", 1)[1]
+assert "bat_adc_restart_window();" in init_body[:400]

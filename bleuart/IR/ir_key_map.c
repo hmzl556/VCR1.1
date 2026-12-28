@@ -1,7 +1,7 @@
 #include "app_heap.h"
 /** @file ir_key_map.c
- * @brief Bounded task-context IR queue: Gehua RC6 STB, NEC TV/learned keys.
- * RC6 repeats resend the SAME frame/toggle. New accepted presses toggle once.
+ * @brief Bounded task-context IR queue: standard GY/T 407 NEC STB/TV and learned/RC6 waveforms.
+ * NEC repeats use the hardware repeat frame; RC6 repeats resend the SAME frame/toggle.
  */
 #include "ir_key_map.h"
 #include "ir_learn.h"
@@ -33,8 +33,7 @@ static uint32_t s_repeat_frame;
  * ir_dl_send_repeat 用它区分 A/B（表 E.24 第 11 项的 repeat_mode）。 */
 static uint8_t s_repeat_idx;
 static bool s_toggle;
-/* STB NEC address is retained for the explicit legacy NEC lookup API only.
- * It does not change the Gehua system address 0x26 or protocol. */
+/* Default/alternate STB user codes (GY/T 407 §6.1.3: 0x3A / 0x3C). */
 static uint8_t s_ir_user_stb = IRC_USER_STB;
 static uint8_t s_ir_user_tv = IRC_USER_TV;
 static uint32_t s_tx_ms;
@@ -42,16 +41,16 @@ static bool s_sent;
 static uint32_t s_repeat_interval=108u;
 static bool send_learned(uint8_t key,bool repeat,uint32_t toggle)
 {
-    ir_raw_t *w=app_heap_alloc(sizeof(*w));bool ok=false;uint32_t us=0;unsigned i;
+    ir_raw_t *w=app_heap_alloc(sizeof(*w));bool ok=false,owned=false;uint32_t us=0;unsigned i;
     if(!w)return false;
     if(ir_wave_store_get(key,w)){
+        for(i=0;i<w->count;++i)us+=w->widths[i];
         /* toggle 只带 0x8000 位标记：帧内容在 w->frame 里，读槽时已一并取到，
          * 不再为每个按键缓存一份 4 字节帧（RAM 余量不足 32 字节）。 */
         if(w->kind==IR_GEHUA_KIND)ok=ir_rc6_send((w->frame&~0x8000ul)^(toggle&0x8000ul));
-        else ok=ir_rc6_send_wave(w,repeat,0u);
-        for(i=0;i<w->count;++i)us+=w->widths[i];
+        else { ok=ir_rc6_send_wave_owned(w,repeat,0u); owned=ok; }
         s_repeat_interval=(us+999u)/1000u+20u;if(s_repeat_interval<108u)s_repeat_interval=108u;
-    }app_heap_free(w);return ok;
+    }if(!owned)app_heap_free(w);return ok;
 }
 bool ir_user_switch_stb(void)
 {
@@ -126,27 +125,31 @@ bool ir_send_key(uint8_t key)
     if (!key || key > IR_KEY_COUNT || key == IR_KEY_VOICE) return false;
 
     /* 机顶盒路径不参与红外学习值（客户确认：学习值只在电视模式生效，
-     * 机顶盒键值不得被学习值覆盖）。顺序：下载 irstb → 歌华 RC6 → 无码静默。
+     * 机顶盒键值不得被学习值覆盖）。顺序：下载 irstb → 标准 GY/T 407 表 B.1 NEC → 静默。
      * 学习值只在 ir_send_key_tv() 里查。 */
     if (ir_dl_available(key, false)) {
         return enqueue_dl(key, false);   /* ir_dl_send 内部打印 type=irstb */
     }
-    /* No NEC fallback for unspecified Gehua keys: TV business/replay/voice
-     * stay IR-silent. BLE is independent. */
-    if (!ir_rc6_gehua_command(key, &cmd)) {
-        IR_LOG("[IR] K%u silent (type=irstb, no rc6 code)\r\n", (unsigned)key);
+    /* K1 电视机电源、K12 电视机业务只走电视机；K16 语音为 BLE-only。 */
+    if (key == IR_KEY_TV_POWER || key == IR_KEY_TV_BUSINESS) {
+        IR_LOG("[IR] K%u silent (type=irstb, tv-only key)\r\n", (unsigned)key);
         return false;
     }
-    if (!enqueue(0u, cmd, key, TX_RC6)) return false;
-    IR_LOG("[IR] rc6 K%u sent (type=irstb, cmd=0x%02X)\r\n",
-           (unsigned)key, (unsigned)cmd);
+    cmd = ir_default_cmd(key);
+    if (cmd == 0u) {
+        IR_LOG("[IR] K%u silent (type=irstb, no standard code)\r\n", (unsigned)key);
+        return false;
+    }
+    if (!enqueue(s_ir_user_stb, cmd, key, TX_NEC)) return false;
+    IR_LOG("[IR] nec K%u sent (type=irstb, user=0x%02X, cmd=0x%02X)\r\n",
+           (unsigned)key, (unsigned)s_ir_user_stb, (unsigned)cmd);
     return true;
 }
 
 bool ir_send_low_battery(void)
 {
     s_repeat_key = 0u;
-    /* 复用 TX_RC6 通道：frame 由歌华 RC6（机顶盒用户码）生成，
+    /* 歌华 V2.5 第 12 章低电告警（非 GY/T 407 标准按键）：保留 RC6 0xC3，
      * key 传 0 表示不是物理按键，不参与长按重复。 */
     if (!enqueue(0u, 0xC3u, 0u, TX_RC6)) {
         IR_LOG("[IR] low-battery 0xC3 not queued\r\n");
@@ -249,7 +252,7 @@ void ir_send_pair_code_target(bool television)
 {
     s_count = 0u; s_head = 0u; s_repeat_key = 0u;
     if (television) (void)enqueue(s_ir_user_tv, IRC_CMD_PAIR, 0u, TX_NEC);
-    else (void)enqueue(0u, 0xADu, 0u, TX_RC6);
+    else (void)enqueue(s_ir_user_stb, IRC_CMD_PAIR, 0u, TX_NEC);
 }
 void ir_send_pair_code(void) { ir_send_pair_code_target(false); }
 

@@ -98,7 +98,7 @@ def install(path, stage):
         scatter.write_text(text.replace(anchor,anchor+"\n    atprocess.o(FACTORY_PAGE)"),encoding="utf-8")
     main = source / "main.c"
     text = main.read_text(encoding="utf-8")
-    anchor = "    extern void vcr_irb_poll(void);"
+    anchor = "    extern void vcr_ir_poll(void);"
     if "    vcr_flash_pins_idle();" not in text:
         if text.count(anchor)!=1:
             raise ValueError("Dongle main initialization anchor is missing or ambiguous")
@@ -106,7 +106,7 @@ def install(path, stage):
         main.write_text(text,encoding="utf-8")
     if "vcr_flash_led_poll();" not in text:
         init_anchor = "    vcr_flash_pins_idle();"
-        loop_anchor = "        vcr_irb_poll();"
+        loop_anchor = "        vcr_ir_poll();"
         if text.count(init_anchor)!=1 or text.count(loop_anchor)!=1:
             raise ValueError("Dongle main LED animation anchors are missing or ambiguous")
         text = text.replace(init_anchor, "    extern void vcr_flash_led_poll(void);\n"+init_anchor)

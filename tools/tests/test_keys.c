@@ -21,15 +21,17 @@ bool ir_wave_store_has(unsigned k){return k==learned_test_key;}
 void ir_learn_set_target(uint8_t k){last_target=k;}
 uint8_t ir_learn_get_target(void){return (uint8_t)last_target;}
 bool ir_wave_store_clear(void){return clear_ok;}
+static unsigned tv_ir_presses;
 bool ir_send_key(uint8_t k){last_ir_key=k;++ir_presses;return !tx_fail;}
-bool ir_send_key_tv(uint8_t k){last_ir_key=k;++ir_presses;return !tx_fail;}
+bool ir_send_key_tv(uint8_t k){last_ir_key=k;++ir_presses;++tv_ir_presses;return !tx_fail;}
 /* 低电告警红外码桩（真实实现在 ir_key_map.c，test_tx 会编译它） */
 unsigned ir_lowbat_calls;
 bool ir_send_low_battery(void){++ir_lowbat_calls;return true;}
 void ir_tx_process(void){}
 void ir_tx_repeat(uint8_t k){(void)k;++ir_repeats;}
 void ir_tx_release(void){}
-bool ir_tx_pending(void){return false;}
+static unsigned ir_pending_mock;
+bool ir_tx_pending(void){return ir_pending_mock!=0u;}
 void ir_user_reset(void){}
 static void scan(unsigned t,unsigned mask,unsigned event_key){now_ms=t;keys=mask;key_receive=event_key;task_keyscan_process();}
 int main(void){unsigned i;
@@ -132,6 +134,23 @@ int main(void){unsigned i;
  for(i=0;i<20;i++){s_hid_key_sent=true;task_keyscan_hid_send_press(4);s_hid_key_sent=true;task_keyscan_hid_send_release(0);}
  assert(s_hid_reset_pending);modem_busy=0;while(s_hid_count||s_hid_reset_pending)task_keyscan_hid_flush_deferred();
  assert(hid_order[0]=='R'&&hid_order[1]=='R'&&hid_order[hid_order_len-1]=='R');
+ /* K23 TV->STB dual control: HID press must wait until the TV IR frame releases
+  * its waveform buffer, otherwise the GATT notify heap probe returns 17. */
+ connected=true;modem_busy=0;hid_order_len=0;hid_defer_clear();
+ {unsigned h=hid_presses;ir_pending_mock=1;
+  s_hid_key_sent=true;task_keyscan_hid_send_press(23);
+  assert(hid_presses==h&&s_hid_count==1);
+  task_keyscan_hid_flush_deferred();
+  assert(hid_presses==h&&s_hid_count==1);
+  ir_pending_mock=0;task_keyscan_hid_flush_deferred();
+  assert(hid_presses==h+1&&last_hid_key==23&&s_hid_count==0);}
+ /* A release arriving before IR finishes stays behind the deferred press. */
+ hid_order_len=0;hid_defer_clear();
+ ir_pending_mock=1;s_hid_key_sent=true;task_keyscan_hid_send_press(23);
+ s_hid_key_sent=true;task_keyscan_hid_send_release(0);
+ assert(s_hid_count==2&&!hid_order_len);
+ ir_pending_mock=0;while(s_hid_count)task_keyscan_hid_flush_deferred();
+ assert(hid_order_len==2&&memcmp(hid_order,"PR",2)==0);
  /* A wake red LED survives outside the normal key state machine unless
   * combo cancellation/release explicitly clears it. Preserve blue ownership. */
  combo_idle=false;led1=1;led2=1;key_state=KEY_STATE_IDLE;
@@ -340,10 +359,10 @@ int main(void){unsigned i;
    scan(t,(1u<<12),12);scan(t+20,(1u<<12),0);   /* 电视业务：切电视并发电视红外 */
    assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_TV);
    scan(t+30,(1u<<12),0);scan(t+40,0,0);scan(t+70,0,0);
-   {unsigned ir=ir_presses;
-    scan(t+100,(1u<<23),23);scan(t+120,(1u<<23),0);           /* 直播：切回机顶盒，不再补发电视帧 */
+   {unsigned ir=ir_presses,v=tv_ir_presses;
+    scan(t+100,(1u<<23),23);scan(t+120,(1u<<23),0);           /* 直播：电视模式先发电视帧，再切回机顶盒发 HID */
     assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
-    assert(hid_presses==h+1&&ir_presses==ir);}                /* 电视侧一帧都不发 */
+    assert(hid_presses==h+1&&ir_presses==ir+1&&tv_ir_presses==v+1&&last_ir_key==23);}
    scan(t+130,(1u<<23),0);scan(t+140,0,0);scan(t+200,0,0);scan(t+220,0,0);}
   /* 恢复出厂必须把控制目标清回默认 1 */
   ctrl_target_mock=3u;ctrl_save_mock=0u;task_keyscan_set_ctrl_target(3u);
@@ -453,6 +472,39 @@ int main(void){unsigned i;
   assert(pm_value==PM_STATE_SLEEP&&led1==0);
   bat_low_mock=0;vendor_lowbat_ok=1u;
  }
+ /* 充电中低电告警让位：按键仍可用，但不发低电报告、不闪灯、不强制休眠；
+  * 已开始的闪灯在充电接入后立即取消，并补发蓝牙键盘释放。 */
+ {
+  unsigned t=280000, h, x, irx;
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+  connected=true;vendor_lowbat_ok=1u;bat_low_mock=1u;bat_charge_mock=1u;
+  s_low_bat_flags=0;s_low_bat_left=0;s_low_bat_pending=false;
+  pm_value=PM_STATE_WORKING;led1=0;led2=0;
+  scan(t-200,0,0);scan(t-160,0,0);
+  h=hid_presses;x=vendor_lowbat_calls;irx=ir_lowbat_calls;
+  scan(t,1u<<3,3);scan(t+20,1u<<3,0);scan(t+30,1u<<3,0);scan(t+55,0,0);
+  assert(hid_presses==h+1);
+  assert(vendor_lowbat_calls==x&&ir_lowbat_calls==irx);
+  assert(s_low_bat_left==0&&pm_value==PM_STATE_WORKING);
+ }
+ {
+  unsigned t=285000, rel, x;
+  s_low_bat_flags=0;s_low_bat_left=0;s_low_bat_pending=false;
+  pm_value=PM_STATE_WORKING;led1=0;led2=0;bat_charge_mock=0;
+  scan(t-200,0,0);scan(t-160,0,0);
+  x=vendor_lowbat_calls;
+  scan(t,1u<<3,3);scan(t+20,1u<<3,0);scan(t+30,1u<<3,0);scan(t+55,0,0);
+  assert(vendor_lowbat_calls==x+1&&s_low_bat_left==LOW_BAT_BLINK_HALVES);
+  rel=hid_releases;
+  bat_charge_mock=1u;
+  scan(t+56,0,0);
+  assert(s_low_bat_left==0&&pm_value==PM_STATE_WORKING);
+  assert(hid_releases==rel+1);             /* 补发 0xB0 键盘释放 */
+  assert(led1==0&&led2==0);                /* 不残留低电闪灯 */
+  assert(vendor_lowbat_calls==x+1);        /* 不重复告警 */
+  bat_charge_mock=0;bat_low_mock=0;s_low_bat_flags=0;s_low_bat_left=0;s_low_bat_pending=false;
+ }
  /* 只下载了电视机键值（tv_only：有 irtv、无 irstb/blestb）：
   * 2026-12-22 起只在"本次上电刚下载完 irtv"后临时生效（task_keyscan_note_irtv_download）；
   * 重启/恢复出厂后 s_ctrl_flags=0 → 回到默认机顶盒模式（HID），不会每次开机都强制发电视红外；
@@ -479,25 +531,32 @@ int main(void){unsigned i;
    assert(hid_presses==h&&ir_presses==ir+1&&task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
    assert(led1==1&&led2==0);}
   scan(t+130,1u<<3,0);scan(t+140,0,0);scan(t+180,0,0);
-  /* C) tv_only 状态下按直播键 K23：仍固定走机顶盒 HID（蓝灯），并让 tv_only 让位 */
-  {unsigned h=hid_presses;
+  /* C) tv_only 状态下按直播键 K23：正在控电视，按脚注 c 先用下载的 irtv 给电视发一帧，
+   *    再切机顶盒发 HID（蓝灯），并让 tv_only 让位 */
+  {unsigned h=hid_presses, ir=ir_presses, v=tv_ir_presses;
    scan(t+200,1u<<23,23);scan(t+220,1u<<23,0);
+   assert(ir_presses==ir+1&&tv_ir_presses==v+1&&last_ir_key==23);
    assert(hid_presses==h+1&&last_hid_key==23);
    assert((s_ctrl_flags&CTRL_FLAG_USER_SET)!=0u);
    assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB&&!keys_are_tv_only());
    assert(led1==0&&led2==1);}
   scan(t+230,1u<<23,0);scan(t+240,0,0);scan(t+280,0,0);
-  /* D) 再模拟刚下载完 irtv（只剩 tv_only 标志）：按电视机业务键 K12 切电视并置用户标记 */
+  /* D) 再模拟刚下载完 irtv（只剩 tv_only 标志）：按电视机业务键 K12 切电视并置用户标记，
+   *    走电视红外（下载层由 ir_send_key_tv 负责，这里核对确实调用了电视通路） */
   s_ctrl_flags=CTRL_FLAG_TV_DL_TVONLY;
   assert(keys_are_tv_only());
-  scan(t+300,1u<<12,12);scan(t+320,1u<<12,0);
+  {unsigned ir=ir_presses, v=tv_ir_presses;
+   scan(t+300,1u<<12,12);scan(t+320,1u<<12,0);
+   assert(ir_presses==ir+1&&tv_ir_presses==v+1&&last_ir_key==12);}
   assert((s_ctrl_flags&CTRL_FLAG_USER_SET)!=0u&&!keys_are_tv_only()
          &&task_keyscan_control_mode()==TASK_KEYSCAN_MODE_TV);
   assert(led1==1&&led2==0);
   scan(t+330,1u<<12,0);scan(t+340,0,0);scan(t+380,0,0);
-  /* E) 再按直播键切回机顶盒：即使仍只有 irtv，tv_only 也必须让位 */
-  {unsigned h=hid_presses;
+  /* E) 电视模式下按直播键 K23：按表 B.1 脚注 c 先向电视发一帧，再切回机顶盒发 HID；
+   *    即使仍只有 irtv，tv_only 也必须让位。 */
+  {unsigned h=hid_presses, ir=ir_presses, v=tv_ir_presses;
    scan(t+400,1u<<23,23);scan(t+420,1u<<23,0);
+   assert(ir_presses==ir+1&&tv_ir_presses==v+1&&last_ir_key==23);
    assert(hid_presses==h+1&&last_hid_key==23);
    assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB&&!keys_are_tv_only());}
   scan(t+430,1u<<23,0);scan(t+440,0,0);scan(t+480,0,0);
@@ -515,6 +574,93 @@ int main(void){unsigned i;
   scan(t+730,1u<<3,0);scan(t+740,0,0);scan(t+780,0,0);
   ir_dl_mock=0u;ir_dl_tv_only=0u;
   s_ctrl_flags=0u;
+ }
+ /* 2026-12-26：控制目标 2/3（锁定机顶盒）下载 irtv 后不得被 tv_only 劫持；
+  * 普通键仍走机顶盒，K23 仍发 HID/机顶盒红外；目标 4 保持仅电视，且不留下
+  * 过期 tv_only 标志（之后改回目标 1 也不会恢复）。 */
+ {
+  unsigned t=294000;
+  pm_value=PM_STATE_WORKING;connected=true;
+  s_ctrl_flags=0u;
+  scan(t-200,0,0);scan(t-160,0,0);
+  ir_dl_mock=1u;ir_dl_tv_only=1u;
+  /* 目标 2：已连蓝牙，普通键/直播键走 HID 蓝灯，电视业务键仍静默 */
+  ctrl_target_mock=2u;task_keyscan_set_ctrl_target(2u);
+  task_keyscan_note_irtv_download();
+  assert(!keys_are_tv_only()&&(s_ctrl_flags&CTRL_FLAG_TV_DL_TVONLY)==0u);
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t,1u<<3,3);scan(t+20,1u<<3,0);
+   assert(hid_presses==h+1&&last_hid_key==3&&ir_presses==ir&&tv_ir_presses==v&&led1==0&&led2==1);}
+  scan(t+30,1u<<3,0);scan(t+50,0,0);scan(t+100,0,0);
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+120,1u<<23,23);scan(t+140,1u<<23,0);
+   assert(hid_presses==h+1&&last_hid_key==23&&ir_presses==ir&&tv_ir_presses==v&&led1==0&&led2==1);}
+  scan(t+150,1u<<23,0);scan(t+170,0,0);scan(t+220,0,0);
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+240,1u<<12,12);scan(t+260,1u<<12,0);
+   assert(hid_presses==h&&ir_presses==ir&&tv_ir_presses==v);}
+  scan(t+270,1u<<12,0);scan(t+290,0,0);scan(t+340,0,0);
+  /* 目标 2 未连蓝牙：走机顶盒红外，而不是电视红外 */
+  connected=false;
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+360,1u<<3,3);scan(t+380,1u<<3,0);
+   assert(hid_presses==h&&ir_presses==ir+1&&tv_ir_presses==v&&last_ir_key==3);}
+  scan(t+390,1u<<3,0);scan(t+410,0,0);scan(t+460,0,0);
+  connected=true;
+  /* 目标 3：同样锁定机顶盒，下载 irtv 后普通键与 K23 均走机顶盒 HID */
+  s_ctrl_flags=0u;ctrl_target_mock=3u;task_keyscan_set_ctrl_target(3u);
+  task_keyscan_note_irtv_download();
+  assert(!keys_are_tv_only()&&(s_ctrl_flags&CTRL_FLAG_TV_DL_TVONLY)==0u);
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+480,1u<<3,3);scan(t+500,1u<<3,0);
+   assert(hid_presses==h+1&&last_hid_key==3&&ir_presses==ir&&tv_ir_presses==v&&led1==0&&led2==1);}
+  scan(t+510,1u<<3,0);scan(t+530,0,0);scan(t+580,0,0);
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+600,1u<<23,23);scan(t+620,1u<<23,0);
+   assert(hid_presses==h+1&&last_hid_key==23&&ir_presses==ir&&tv_ir_presses==v);}
+  scan(t+630,1u<<23,0);scan(t+650,0,0);scan(t+700,0,0);
+  /* 目标 4（仅电视）：K23 按目标矩阵静默，普通键走电视红外；不置过期标志 */
+  s_ctrl_flags=0u;ctrl_target_mock=4u;task_keyscan_set_ctrl_target(4u);
+  task_keyscan_note_irtv_download();
+  assert(!keys_are_tv_only()&&(s_ctrl_flags&CTRL_FLAG_TV_DL_TVONLY)==0u);
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+720,1u<<23,23);scan(t+740,1u<<23,0);
+   assert(hid_presses==h&&ir_presses==ir&&tv_ir_presses==v&&led1==1&&led2==0);}
+  scan(t+750,1u<<23,0);scan(t+770,0,0);scan(t+820,0,0);
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+840,1u<<3,3);scan(t+860,1u<<3,0);
+   assert(hid_presses==h&&ir_presses==ir+1&&tv_ir_presses==v+1&&led1==1&&led2==0);}
+  scan(t+870,1u<<3,0);scan(t+890,0,0);scan(t+940,0,0);
+  /* 同一次上电把目标改回 1：不因之前下载过 irtv 而恢复 tv_only，仍默认控机顶盒 */
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  assert(!keys_are_tv_only());
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(t+960,1u<<3,3);scan(t+980,1u<<3,0);
+   assert(hid_presses==h+1&&last_hid_key==3&&ir_presses==ir&&tv_ir_presses==v&&led1==0&&led2==1);}
+  scan(t+990,1u<<3,0);scan(t+1010,0,0);
+  s_ctrl_flags=0u;ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  ir_dl_mock=0u;ir_dl_tv_only=0u;
+ }
+ /* 表 B.1 脚注 c：目标 1、未连蓝牙时，电视模式按 K23 先发电视红外再发机顶盒红外并切 STB；
+  * 已在 STB 模式按 K23 只发机顶盒红外，不再补发电视。 */
+ {
+  unsigned t=296000, irx, v;
+  pm_value=PM_STATE_WORKING;connected=false;ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  s_ctrl_flags=0u;ir_dl_mock=0u;ir_dl_tv_only=0u;
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_TV);
+  assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_TV);
+  scan(t-200,0,0);scan(t-160,0,0);
+  irx=ir_presses;v=tv_ir_presses;
+  scan(t,1u<<23,23);scan(t+20,1u<<23,0);
+  assert(ir_presses==irx+2&&tv_ir_presses==v+1&&last_ir_key==23);
+  assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+  scan(t+30,1u<<23,0);scan(t+40,0,0);scan(t+80,0,0);
+  irx=ir_presses;v=tv_ir_presses;
+  scan(t+100,1u<<23,23);scan(t+120,1u<<23,0);
+  assert(ir_presses==irx+1&&tv_ir_presses==v&&last_ir_key==23);
+  assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+  scan(t+130,1u<<23,0);scan(t+140,0,0);scan(t+180,0,0);
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
  }
  /* KEY_DEBOUNCE_MS 2026-12-15 由 20 降到 10 ms：轻触 15 ms 必须能发码
   * （旧值 20 时 15 ms 不足，会走 debounce drop）；5 ms 就松的仍然丢弃。 */
@@ -536,4 +682,36 @@ int main(void){unsigned i;
   assert(ir_presses==n);
   connected=true;
  }
- puts("keys: POWER learning, held-entry suppression, silk-number key routing, feedback/save failure, OTA cancel/blue 1s-on-300ms-off LED ownership, UPG fail-code red blink with settle window and session deferral, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection, low-battery warn BLE/IR + 3 blinks + sleep PASS");return 0;}
+  /* APP 只连接模式（手机 APP 对端）：按键不得走 HID，按无 STB 蓝牙链路处理（本键走机顶盒红外）。 */
+  {
+   unsigned t=304000,h=hid_presses,ir=ir_presses;
+   pm_value=PM_STATE_WORKING;connected=true;app_connect_mock=true;
+   ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+   task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+   scan(t-200,0,0);scan(t-160,0,0);
+   scan(t,1u<<3,3);scan(t+20,1u<<3,0);
+   assert(hid_presses==h&&ir_presses==ir+1&&last_ir_key==3&&led1==1&&led2==0);
+   scan(t+30,0,0);scan(t+40,0,0);scan(t+80,0,0);
+   app_connect_mock=false;
+   h=hid_presses;ir=ir_presses;
+   scan(t+200,1u<<3,3);scan(t+220,1u<<3,0);
+   assert(hid_presses==h+1&&last_hid_key==3&&ir_presses==ir&&led1==0&&led2==1);
+   scan(t+230,0,0);scan(t+240,0,0);scan(t+280,0,0);
+  }
+  /* 键值下载传输占用期间：普通按键整段忽略，不读 Flash、不发红外、不走 HID、不上报 Tag10；
+   * 会话结束后按键恢复正常。防止下载中按键与 Flash/BLE 时序冲突导致 0x28 断链。 */
+  {
+   unsigned t=306000,h=hid_presses,ir=ir_presses,rc=rc_releases;
+   pm_value=PM_STATE_WORKING;connected=true;app_connect_mock=true;upg_busy_mock=1;
+   ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+   task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+   scan(t-200,0,0);scan(t-160,0,0);
+   scan(t,1u<<6,6);scan(t+20,1u<<6,6);scan(t+40,1u<<6,0);scan(t+80,0,0);
+   assert(hid_presses==h&&ir_presses==ir&&rc_releases==rc);
+   upg_busy_mock=0;
+   scan(t+160,0,0);   /* 会话结束后先清 suppress_until_release */
+   scan(t+200,1u<<6,6);scan(t+220,1u<<6,0);
+   assert(ir_presses==ir+1&&last_ir_key==6&&hid_presses==h);
+   scan(t+230,0,0);scan(t+240,0,0);scan(t+280,0,0);
+  }
+  puts("keys: POWER learning, held-entry suppression, silk-number key routing, feedback/save failure, OTA cancel/blue 1s-on-300ms-off LED ownership, UPG fail-code red blink with settle window and session deferral, debounce, voice release, reset failure, deferred HID order, learn 15s idle timeout + voice early exit, control target 1-4 routing/factory reset, press-confirmation LED by mode/connection, low-battery warn BLE/IR + 3 blinks + sleep, APP link avoids HID, UPG busy ignores keys PASS");return 0;}

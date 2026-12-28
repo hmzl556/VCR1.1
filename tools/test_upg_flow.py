@@ -47,6 +47,10 @@ with tempfile.TemporaryDirectory(prefix='vcr_upg_flow_') as temp:
     tmp = Path(temp)
     for name, body in STUBS.items():
         (tmp / name).write_text(body, encoding='utf-8')
+    # Test the real compile-time HID fallback mapper against the real blestb lookup.
+    hid = (root / 'bleuart/src/ble_hid_kbd.c').read_text(encoding='utf-8-sig')
+    mapper = hid[hid.index('bool hid_kbd_map_key_to_usage('):hid.index('void hid_kbd_send_key_id_current(')]
+    (tmp / 'actual_hid_map.h').write_text(mapper, encoding='utf-8')
 
     exe = tmp / 'upg_flow.exe'
     subprocess.run([

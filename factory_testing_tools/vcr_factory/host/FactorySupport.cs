@@ -50,8 +50,18 @@ namespace VcrFactory {
         public string Keys="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29";
         public uint KeyMask(){uint m=0;foreach(string token in Keys.Split(',')){int n;if(!Int32.TryParse(token,out n)||n<1||n>29)return 0;uint bit=1u<<(n-1);if((m&bit)!=0)return 0;m|=bit;}return m;}
         // TestOrder stores the enabled projects and their display order.
-        public string TestOrder="13,2,3,4,6,7,5,11,8,12", IrK1="NEC,51,DC", IrK2="RC6,26,0C";
-        public int TimeoutSeconds=20, KeySeconds=180, RecordingSeconds=120;
+        public string TestOrder="13,2,3,4,6,7,5,14,8,12", IrK1="NEC,51,DC", IrK2="RC6,26,0C";
+        public int TimeoutSeconds=20, KeySeconds=180, RecordingSeconds=120, ScanSeconds=30;
+        static string MigrateOrder(string value) {
+            if(String.IsNullOrEmpty(value))return value;
+            var result=new List<string>();
+            foreach(string token in value.Split(',')) {
+                string t=token.Trim();
+                if(t=="11")t=MainForm.IrRecvTest.ToString(CultureInfo.InvariantCulture);
+                if(t!="" && !result.Contains(t))result.Add(t);
+            }
+            return String.Join(",",result.ToArray());
+        }
         int[] ParseOrder() {
             var values=new List<int>();
             if(TestOrder=="") return values.ToArray();
@@ -78,7 +88,7 @@ namespace VcrFactory {
                 int n=line.IndexOf('='); if(n<1) continue;
                 string k=line.Substring(0,n),v=line.Substring(n+1);
                 if(k=="Keys"){a.Keys=v;continue;}
-                if(k=="TestOrder"){a.TestOrder=v;continue;}
+                if(k=="TestOrder"){a.TestOrder=MigrateOrder(v);continue;}
                 if(k=="IrK1"){a.IrK1=v.ToUpperInvariant();continue;}
                 if(k=="IrK2"){a.IrK2=v.ToUpperInvariant();continue;}
                 if(k=="Station"){a.Station=v;continue;}
@@ -96,6 +106,10 @@ namespace VcrFactory {
                 }
                 if(k=="RecordingSeconds") {
                     if(!Int32.TryParse(v,NumberStyles.Integer,CultureInfo.InvariantCulture,out a.RecordingSeconds))a.RecordingSeconds=0;
+                    continue;
+                }
+                if(k=="ScanSeconds") {
+                    if(!Int32.TryParse(v,NumberStyles.Integer,CultureInfo.InvariantCulture,out a.ScanSeconds))a.ScanSeconds=0;
                     continue;
                 }
                 double x;
@@ -129,6 +143,7 @@ namespace VcrFactory {
             if(KeyMask()==0)return "Keys";
             if(TimeoutSeconds<10 || TimeoutSeconds>120)return "TimeoutSeconds";
             if(RecordingSeconds<10 || RecordingSeconds>120)return "RecordingSeconds";
+            if(ScanSeconds<5 || ScanSeconds>120)return "ScanSeconds";
             if(KeySeconds<30 || KeySeconds>300)return "KeySeconds";
             const string infrared=@"^(NEC|RC6),[0-9A-F]{2},[0-9A-F]{2}$";
             if(!Regex.IsMatch(IrK1,infrared))return "IrK1";
@@ -149,7 +164,7 @@ namespace VcrFactory {
         }
         public string[] Lines() {
             return new[]{"Keys="+Keys,"TestOrder="+TestOrder,"IrK1="+IrK1,"IrK2="+IrK2,"TimeoutSeconds="+TimeoutSeconds,"KeySeconds="+KeySeconds,"Station="+Station,"Operator="+Operator,"RssiAverageMin="+RssiAverageMin,"RssiSamples="+RssiSamples,"BatMin="+BatMin,"BatMax="+BatMax,"AmpMin="+F(AmpMin),"AmpMax="+F(AmpMax),"FreqMin="+F(FreqMin),"FreqMax="+F(FreqMax),
-              "SnrMin="+F(SnrMin),"ThdMax="+F(ThdMax),"LossMax="+F(LossMax),"SbcDecoder="+SbcDecoder,"RecordingSeconds="+RecordingSeconds,"Confirmed="+(Confirmed?"1":"0")};
+              "SnrMin="+F(SnrMin),"ThdMax="+F(ThdMax),"LossMax="+F(LossMax),"SbcDecoder="+SbcDecoder,"RecordingSeconds="+RecordingSeconds,"ScanSeconds="+ScanSeconds,"Confirmed="+(Confirmed?"1":"0")};
         }
         public void Save(string file) {
             string temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";

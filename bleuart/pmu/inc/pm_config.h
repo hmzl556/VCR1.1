@@ -74,23 +74,23 @@ typedef char pm_timing_order_check[
 
 /**
  * @brief  待机态连接间隔（单位：1.25ms）
- * @note   50ms = 0x0028 * 1.25ms
- *         取 GY/T 407-2024 §5.1.2.3 规定的上限值（5ms~50ms），
- *         STANDBY 和保持连接的 SLEEP 共用该参数
+ * @note   18.75ms = 0x000F * 1.25ms，仍在 GY/T 407-2024 §5.1.2.3 的 5ms~50ms 内。
+ *         STANDBY 和保持连接的 SLEEP 共用；保留语音可用间隔（≤23.75ms），
+ *         唤醒首按 K16 可直接开录。15ms 上板实测首句仍丢54帧且功耗更高，已回退18.75ms。
  */
-#define PM_STANDBY_CONN_INTV_MIN     0x0028U  /* 50ms */
-#define PM_STANDBY_CONN_INTV_MAX     0x0028U  /* 50ms */
+#define PM_STANDBY_CONN_INTV_MIN     0x000FU  /* 18.75ms */
+#define PM_STANDBY_CONN_INTV_MAX     0x000FU  /* 18.75ms */
 
 /**
  * @brief  待机态从机延迟（单位：连接事件个数）
- * @note   100 个事件 × 50ms = 最大 5 秒不用监听
- *         监管超时: (1+100)×50ms×2 = 10.1s → timeout 需 >1010
+ * @note   100 个事件 × 18.75ms ≈ 1.89 秒空闲才需监听一次；有语音/按键数据时主动参加。
+ *         监管超时: (1+100)×18.75ms×2 ≈ 3.79s → timeout 需 >379
  */
 #define PM_STANDBY_CONN_LATENCY         100U
 
 /**
  * @brief  待机态监管超时（单位：10ms）
- * @note   1200 × 10ms = 12s > (1+100)×50ms×2 = 10.1s
+ * @note   1200 × 10ms = 12s > (1+100)×18.75ms×2 ≈ 3.79s
  */
 #define PM_STANDBY_CONN_TIMEOUT        1200U
 

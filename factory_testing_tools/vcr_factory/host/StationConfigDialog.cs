@@ -39,6 +39,7 @@ namespace VcrFactory {
             AddNumber(basic,"通用超时","TimeoutSeconds","秒（10～120）");
 
             var radio=AddPage("电池与蓝牙");
+            AddNumber(radio,"蓝牙连接时间","ScanSeconds","秒（5～120）");
             AddRange(radio,"电池电压范围","BatMin","BatMax","mV");
             AddNumber(radio,"平均 RSSI 下限","RssiAverageMin","dBm（−127～0）");
             AddNumber(radio,"RSSI 采样次数","RssiSamples","次（1～100）");
@@ -61,8 +62,8 @@ namespace VcrFactory {
             };
 
             var infrared=AddPage("红外与按键");
-            AddInfrared(infrared,"红外 K1","IrK1");
-            AddInfrared(infrared,"红外 K2","IrK2");
+            AddInfrared(infrared,"NEC 红外码 (38k)","IrK1");
+            AddInfrared(infrared,"RC6 红外码 (36k)","IrK2");
             AddNumber(infrared,"按键测试超时","KeySeconds","秒（30～300）");
             AddKeys(infrared,current.KeyMask());
             confirmed.Checked=current.Confirmed;
@@ -273,6 +274,7 @@ namespace VcrFactory {
                 case "Station": return "请输入工位编号。";
                 case "TimeoutSeconds": return "通用超时需在 10～120 秒之间。";
                 case "RecordingSeconds": return "录音时长需在 10～120 秒之间。";
+                case "ScanSeconds": return "蓝牙连接时间需在 5～120 秒之间。";
                 case "KeySeconds": return "按键测试超时需在 30～300 秒之间。";
                 case "RssiAverageMin": return "平均 RSSI 下限需在 −127～0 dBm 之间。";
                 case "RssiSamples": return "RSSI 采样次数需在 1～100 次之间。";

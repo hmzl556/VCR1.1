@@ -53,8 +53,16 @@ int main(void){unsigned i;
  interval_ready=false;assert(voice_ctrl_post_start());voice_ctrl_process_pending();
  assert(voice_ctrl_post_stop());interval_ready=true;voice_ctrl_process_pending();assert(started==4);
  interval_ready=false;assert(voice_ctrl_post_start());voice_ctrl_process_pending();
- now_ms+=1500;voice_ctrl_process_pending();interval_ready=true;voice_ctrl_process_pending();assert(started==4);
+ /* 唤醒慢链路：按住超过原 1.5s 仍等待，GAP 变快后自动开录；松键取消不启动。 */
+ now_ms+=1500;voice_ctrl_process_pending();assert(started==4);
+ interval_ready=true;voice_ctrl_process_pending();assert(started==5);
+ interval_ready=false;assert(voice_ctrl_post_start());voice_ctrl_process_pending();
+ assert(voice_ctrl_post_stop());voice_ctrl_process_pending();assert(started==5);
+ /* 超时后取消等待；即使链路随后变快也不得补开已被放弃的录音。 */
+ interval_ready=false;assert(voice_ctrl_post_start());voice_ctrl_process_pending();
+ now_ms+=VOICE_LINK_WAIT_MS-1u;voice_ctrl_process_pending();assert(started==5);
+ ++now_ms;voice_ctrl_process_pending();interval_ready=true;voice_ctrl_process_pending();assert(started==5);
  interval_ready=false;assert(voice_ctrl_post_start());voice_ctrl_process_pending();
  connected=0;voice_ctrl_process_pending();connected=1;interval_ready=true;
- voice_ctrl_process_pending();assert(started==4);
- puts("voice control: STOP survives full queue, OTA/IR/disconnect reject stale START, STOP always works PASS");return 0;}
+ voice_ctrl_process_pending();assert(started==5);
+ puts("voice control: STOP survives full queue, OTA/IR/disconnect reject stale START, STOP always works, slow-link wake waits up to 8s and recovers on fast link PASS");return 0;}

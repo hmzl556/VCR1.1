@@ -1,4 +1,3 @@
-#include "app_heap.h"
 /**
  * @file remote_reports.c
  * @brief UDP 上报：STB TLV 透传 + RC 本地直报 Tag0x01/0x10。
@@ -56,6 +55,7 @@ static remote_frame_t s_queue[REMOTE_REPORT_QUEUE_DEPTH];
 static uint8_t s_q_head;
 static uint8_t s_q_tail;
 static uint8_t s_q_count;
+static uint8_t s_q_reserved; /* 1=尾槽正在任务上下文组帧，消费者不可见 */
 static uint16_t s_next_mid = 1u;
 static uint8_t s_key_capture_enable = REMOTE_KEY_CAPTURE_DEFAULT;
 /** UDP 软重建等期间禁止 Tag10 入队 */
@@ -65,9 +65,13 @@ static const uint8_t s_default_time_bcd[6] = REMOTE_REPORT_FIXED_TIME_BCD;
 static int remote_frame_build(const uint8_t *plain, uint16_t plain_len,
                               uint8_t *out, size_t buflen, uint16_t *outlen);
 static void remote_frame_stamp_mid(uint8_t *frame, uint16_t len);
-static int remote_queue_push(const uint8_t *frame, uint16_t len,
-                             uint8_t rc_trans_notify, uint32_t pack_index,
-                             uint8_t is_tag10);
+/* 静态队列槽位复用：组帧直接写入 s_queue[].buf，不再为整帧申请 608B 堆。 */
+static int remote_queue_reserve(uint8_t is_tag10, uint8_t priority,
+                                remote_frame_t **slot, uint8_t *dropped);
+static int remote_queue_commit(remote_frame_t *slot, uint16_t len,
+                               uint8_t rc_trans_notify, uint32_t pack_index,
+                               uint8_t is_tag10, uint8_t *q_after);
+static void remote_queue_cancel(remote_frame_t *slot);
 
 uint8_t remote_report_queue_count(void);
 
@@ -461,20 +465,28 @@ static int remote_queue_tag_tlv(uint8_t tag, const uint8_t *value, uint16_t valu
  */
 static int remote_queue_plain_frame(const uint8_t *plain, uint16_t plain_len, uint8_t is_tag10)
 {
+    remote_frame_t *slot = NULL;
+    uint16_t frame_len = 0u;
+    uint8_t dropped = 0u, q_after = 0u;
     int rc;
-    uint8_t *frame;
-    uint16_t frame_len;
 
     if (plain == NULL || plain_len < 2u)
     {
         return REMOTE_QUEUE_ERR;
     }
-    frame = app_heap_alloc(CAT1_UDP_MAX_UDP_PDU);
-    if (!frame) return REMOTE_QUEUE_ERR;
-    rc = remote_frame_build(plain, plain_len, frame, CAT1_UDP_MAX_UDP_PDU, &frame_len);
-    if (!rc) rc = remote_queue_push(frame, frame_len, 0u, RC_PACK_INDEX_NONE, is_tag10);
-    else rc = REMOTE_QUEUE_ERR;
-    app_heap_free(frame);
+    rc = remote_queue_reserve(is_tag10, 0u, &slot, &dropped);
+    if (rc != REMOTE_QUEUE_OK) return rc;
+    if (remote_frame_build(plain, plain_len, slot->buf, CAT1_UDP_MAX_UDP_PDU, &frame_len) != 0)
+    {
+        remote_queue_cancel(slot);
+        return REMOTE_QUEUE_ERR;
+    }
+    rc = remote_queue_commit(slot, frame_len, 0u, RC_PACK_INDEX_NONE, is_tag10, &q_after);
+    if (dropped > 0u && rc == REMOTE_QUEUE_OK)
+    {
+        co_printf("[RC   ] Tag10 overwrite drop=%u q=%u\r\n",
+                  (unsigned)dropped, (unsigned)q_after);
+    }
     return rc;
 }
 
@@ -846,86 +858,73 @@ static uint8_t remote_queue_drop_tag10_locked(void)
 }
 
 /**
- * @brief  将完整 0x6868 帧写入环形发送队列
- * @return REMOTE_QUEUE_OK 成功；REMOTE_QUEUE_ERR 参数非法；REMOTE_QUEUE_FULL 队列满
+ * @brief  预留静态队列尾槽用于直接组帧（不申请堆）
+ * @param  is_tag10 普通 Tag10 帧满时允许覆盖旧 Tag10
+ * @param  priority RC-TRANS 优先帧满时允许先丢旧 Tag10
+ * @return REMOTE_QUEUE_OK 已预留；REMOTE_QUEUE_FULL 无可用槽
  */
-static int remote_queue_push(const uint8_t *frame, uint16_t len,
-                             uint8_t rc_trans_notify, uint32_t pack_index,
-                             uint8_t is_tag10)
+static int remote_queue_reserve(uint8_t is_tag10, uint8_t priority,
+                                remote_frame_t **slot, uint8_t *dropped)
 {
     int rc = REMOTE_QUEUE_FULL;
-    uint8_t overwritten = 0u;
 
-    if (frame == NULL || len == 0u || len > CAT1_UDP_MAX_UDP_PDU)
-    {
-        return REMOTE_QUEUE_ERR;
-    }
-
+    *slot = NULL;
+    *dropped = 0u;
     taskENTER_CRITICAL();
-    if (is_tag10 != 0u && s_q_count >= REMOTE_REPORT_QUEUE_DEPTH)
+    if (s_q_reserved == 0u)
     {
-        /* 满时丢旧 Tag10，保留本帧（最新按键），避免 push fail 堆积 */
-        overwritten = remote_queue_drop_tag10_locked();
-    }
-    if (s_q_count < REMOTE_REPORT_QUEUE_DEPTH)
-    {
-        memcpy(s_queue[s_q_tail].buf, frame, len);
-        s_queue[s_q_tail].len = len;
-        s_queue[s_q_tail].rc_trans_notify = rc_trans_notify;
-        s_queue[s_q_tail].is_tag10 = is_tag10;
-        s_queue[s_q_tail].pack_index = pack_index;
-        s_q_tail = (uint8_t)((s_q_tail + 1u) % REMOTE_REPORT_QUEUE_DEPTH);
-        s_q_count++;
-        rc = REMOTE_QUEUE_OK;
+        if (s_q_count >= REMOTE_REPORT_QUEUE_DEPTH && (is_tag10 != 0u || priority != 0u))
+        {
+            *dropped = remote_queue_drop_tag10_locked();
+        }
+        if (s_q_count < REMOTE_REPORT_QUEUE_DEPTH)
+        {
+            s_q_reserved = 1u;
+            *slot = &s_queue[s_q_tail];
+            rc = REMOTE_QUEUE_OK;
+        }
     }
     taskEXIT_CRITICAL();
-
-    if (overwritten > 0u && rc == REMOTE_QUEUE_OK)
-    {
-        co_printf("[RC   ] Tag10 overwrite drop=%u q=%u\r\n",
-                  (unsigned)overwritten, (unsigned)s_q_count);
-    }
     return rc;
 }
 
-/**
- * @brief  RC-TRANS 优先入队：满时在同一临界区内丢 Tag10 再入队，避免夹缝再次被填满
- * @return REMOTE_QUEUE_OK / ERR / FULL
- */
-static int remote_queue_push_rc_trans(const uint8_t *frame, uint16_t len,
-                                     uint32_t pack_index)
+static void remote_queue_cancel(remote_frame_t *slot)
 {
-    int rc = REMOTE_QUEUE_FULL;
-    uint8_t dropped = 0u;
-
-    if (frame == NULL || len == 0u || len > CAT1_UDP_MAX_UDP_PDU)
-    {
-        return REMOTE_QUEUE_ERR;
-    }
-
     taskENTER_CRITICAL();
-    if (s_q_count >= REMOTE_REPORT_QUEUE_DEPTH)
+    if (slot != NULL && slot == &s_queue[s_q_tail]) s_q_reserved = 0u;
+    taskEXIT_CRITICAL();
+}
+
+/**
+ * @brief  发布直接写入静态槽的完整 0x6868 帧
+ * @return REMOTE_QUEUE_OK 成功；REMOTE_QUEUE_ERR 非法状态
+ */
+static int remote_queue_commit(remote_frame_t *slot, uint16_t len,
+                               uint8_t rc_trans_notify, uint32_t pack_index,
+                               uint8_t is_tag10, uint8_t *q_after)
+{
+    int rc = REMOTE_QUEUE_ERR;
+
+    if (slot == NULL || len == 0u || len > CAT1_UDP_MAX_UDP_PDU)
     {
-        dropped = remote_queue_drop_tag10_locked();
+        remote_queue_cancel(slot);
+        return rc;
     }
-    if (s_q_count < REMOTE_REPORT_QUEUE_DEPTH)
+    taskENTER_CRITICAL();
+    if (s_q_reserved != 0u && slot == &s_queue[s_q_tail] && s_q_count < REMOTE_REPORT_QUEUE_DEPTH)
     {
-        memcpy(s_queue[s_q_tail].buf, frame, len);
-        s_queue[s_q_tail].len = len;
-        s_queue[s_q_tail].rc_trans_notify = 1u;
-        s_queue[s_q_tail].is_tag10 = 0u;
-        s_queue[s_q_tail].pack_index = pack_index;
+        slot->len = len;
+        slot->rc_trans_notify = rc_trans_notify;
+        slot->is_tag10 = is_tag10;
+        slot->pack_index = pack_index;
         s_q_tail = (uint8_t)((s_q_tail + 1u) % REMOTE_REPORT_QUEUE_DEPTH);
         s_q_count++;
+        s_q_reserved = 0u;
+        if (q_after != NULL) *q_after = s_q_count;
         rc = REMOTE_QUEUE_OK;
     }
+    else s_q_reserved = 0u;
     taskEXIT_CRITICAL();
-
-    if (dropped > 0u)
-    {
-        co_printf("[RC   ] drop %u Tag10 for RC-TRANS pack=0x%08X\r\n",
-                  (unsigned)dropped, (unsigned)pack_index);
-    }
     return rc;
 }
 
@@ -937,26 +936,32 @@ static int remote_queue_push_rc_trans(const uint8_t *frame, uint16_t len,
 int remote_queue_tlv_blob(const uint8_t *plain, uint16_t plain_len,
                           uint32_t rc_trans_pack_index)
 {
-    uint16_t frame_len;
+    remote_frame_t *slot = NULL;
+    uint16_t frame_len = 0u;
+    uint8_t dropped = 0u, q_after = 0u, priority, notify;
+    int rc;
 
     if (plain == NULL || plain_len < 5u || plain_len > RC_UDP_AES_PLAIN_DATA_MAX)
     {
         return REMOTE_QUEUE_ERR;
     }
     if (remote_validate_tlv(plain, plain_len, 0U) != 0) return REMOTE_QUEUE_PARAM;
+    priority = (rc_trans_pack_index != RC_PACK_INDEX_NONE) ? 1u : 0u;
+    notify = priority;
+    rc = remote_queue_reserve(0u, priority, &slot, &dropped);
+    if (rc != REMOTE_QUEUE_OK) return rc;
+    if (remote_frame_build(plain, plain_len, slot->buf, CAT1_UDP_MAX_UDP_PDU, &frame_len) != 0)
     {
-        int rc;
-        uint8_t *frame = app_heap_alloc(CAT1_UDP_MAX_UDP_PDU);
-        if (!frame) return REMOTE_QUEUE_ERR;
-        rc = remote_frame_build(plain, plain_len, frame, CAT1_UDP_MAX_UDP_PDU, &frame_len);
-        if (!rc) {
-            if (rc_trans_pack_index != RC_PACK_INDEX_NONE)
-                rc = remote_queue_push_rc_trans(frame, frame_len, rc_trans_pack_index);
-            else rc = remote_queue_push(frame, frame_len, 0u, RC_PACK_INDEX_NONE, 0u);
-        } else rc = REMOTE_QUEUE_ERR;
-        app_heap_free(frame);
-        return rc;
+        remote_queue_cancel(slot);
+        return REMOTE_QUEUE_ERR;
     }
+    rc = remote_queue_commit(slot, frame_len, notify, rc_trans_pack_index, 0u, &q_after);
+    if (dropped > 0u && rc == REMOTE_QUEUE_OK)
+    {
+        co_printf("[RC   ] drop %u Tag10 for RC-TRANS pack=0x%08X\r\n",
+                  (unsigned)dropped, (unsigned)rc_trans_pack_index);
+    }
+    return rc;
 }
 
 /**
@@ -1112,7 +1117,7 @@ uint8_t remote_report_abort_rc_trans(uint32_t *packs_out, uint8_t packs_cap)
 void remote_report_clear_queue(void)
 {
     taskENTER_CRITICAL();
-    s_q_head = s_q_tail = s_q_count = 0u;
+    s_q_head = s_q_tail = s_q_count = s_q_reserved = 0u;
     taskEXIT_CRITICAL();
 }
 

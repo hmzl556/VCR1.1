@@ -30,6 +30,7 @@
 #include "irc.h"            /* IRC 红外发送驱动                     */
 #include "task_keyscan.h"
 #include "ir_learn.h"       /* 红外波形学习（TIM3 捕获）            */
+#include "bat_adc.h"        /* 充电检测 PB0/CHRG */
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -178,6 +179,7 @@ int main(void)
 	delay_n_10us(50U * 100U);	// 上电后延时 50ms，等待电源稳定
 	initialGmem();				// 初始化全局内存与变量
 	initialGpio();				// 初始化 GPIO，主要是 LED
+	bat_charge_init();			// 充电指示初始化（BAT_CHARGE_INDICATOR_ENABLE=0 时为空操作）
 	delay_n_10us(2000U * 100U); // 保留新板PA4/PA5切换USART1前的SWD下载窗口
 	co_log_init();				// 初始化日志模块，后续可使用 co_printf 输出日志
 

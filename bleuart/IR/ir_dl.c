@@ -155,12 +155,12 @@ static bool dl_send(uint8_t key, bool tv, uint8_t rep_idx)
                 rep_b = false;   /* 文件没带重复码条目：只能退回重发按键编码 */
             }
         }
-        /* 只打前两次：长按每 108 ms 一次，全打会刷屏 */
-        if (rep_idx <= 2u) {
-            co_printf("[IR] download K%u repeat #%u (type=%s, mode=%u %c)\r\n",
-                      (unsigned)key, (unsigned)rep_idx, tv ? "irtv" : "irstb",
-                      (unsigned)f.repeat_mode, rep_b ? 'B' : 'A');
-        }
+    }
+    /* 只打前两次：长按每 108 ms 一次，全打会刷屏。AAAA 也打印，便于联调确认重发。 */
+    if (rep_idx != 0u && rep_idx <= 2u) {
+        co_printf("[IR] download K%u repeat #%u (type=%s, mode=%u %c)\r\n",
+                  (unsigned)key, (unsigned)rep_idx, tv ? "irtv" : "irstb",
+                  (unsigned)f.repeat_mode, rep_b ? 'B' : 'A');
     }
     if (!etv_read_table(&f, k.table_index, &t)) {
         return false;
@@ -181,7 +181,7 @@ static bool dl_send(uint8_t key, bool tv, uint8_t rep_idx)
         w->frame = 0u;
         /* 占空比按文件头的 ratio_freq 低 4bit（1/2、1/3、1/4、1/5），
          * 未知时 ir_rc6 内部按 1/3 兜底 */
-        ok = ir_rc6_send_wave(w, false, etv_duty_percent(f.ratio_freq));
+        ok = ir_rc6_send_wave_owned(w, false, etv_duty_percent(f.ratio_freq));
         if (!ok) {
             /* 逐项拆开 ir_raw_valid 的判据，定位到底是哪一条不满足 */
             uint32_t total = 0u;
@@ -209,7 +209,7 @@ static bool dl_send(uint8_t key, bool tv, uint8_t rep_idx)
                   (unsigned)t.enc, (unsigned)t.data_bit_num,
                   (unsigned)t.col_num, (unsigned)f.scale);
     }
-    app_heap_free(w);
+    if (!ok) app_heap_free(w);   /* 成功后波形所有权已交给 ir_rc6，发送结束再释放 */
     if (ok && rep_idx == 0u) {
         co_printf("[IR] download K%u sent (type=%s)\r\n",
                   (unsigned)key, tv ? "irtv" : "irstb");

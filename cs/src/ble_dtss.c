@@ -24,6 +24,7 @@
 #include "bat_adc.h"
 #include "rc_protocol.h"
 #include "irc.h"
+#include "ir_learn.h"
 #include "ir_key_map.h"
 #include "ble_upg_svc.h"
 #include "upg_session.h"
@@ -37,7 +38,10 @@
  * No new GATT service or persistent configuration is allocated. */
 enum { FT_ARM=1, FT_VERSION, FT_KEYS, FT_BAT, FT_IR, FT_AT, FT_SIM,
        FT_VOICE_START, FT_VOICE_STOP, FT_EXIT, FT_IR_STB, FT_CHIPID=0x0D,
-       FT_KEY=0x83, FT_ERROR=0xFF };
+       FT_IR_RX=0x0E, FT_KEY=0x83, FT_ERROR=0xFF };
+/* Battery ADC only needs the switched divider rail to settle; AT/SIM wait for modem boot. */
+#define FT_BAT_SETTLE_MS 200u
+#define FT_CAT1_SETTLE_MS 3500u
 static struct {
     uint32_t expires, boot_ms;
     uint8_t active, cmd, phase, last_key, keys, baud;
@@ -85,7 +89,7 @@ static int ft_request(const gatt_chr_val_write_req_t *in)
         }
         ft.active=1; ft.cmd=cmd; ft.expires=app_now_ms()+600000u;
     } else if (ft.active && !ft.cmd &&
-               ((cmd>=FT_VERSION && cmd<=FT_IR_STB) || cmd==FT_CHIPID)) {
+               ((cmd>=FT_VERSION && cmd<=FT_IR_STB) || cmd==FT_CHIPID || cmd==FT_IR_RX)) {
         ft.cmd=cmd; ft.expires=app_now_ms()+600000u;
     }
     return 1;
@@ -148,6 +152,55 @@ int vcr_factory_poll(void)
     case FT_IR_STB:
         p[0]=ir_send_key(TASK_KEYSCAN_STB_POWER)?1u:0u;
         (void)ft_send(FT_IR_STB,p,1u); ft.cmd=0; break;
+    case FT_IR_RX: {
+        const ir_raw_t *w;
+        uint32_t frame;
+        uint16_t i;
+        if (ft.phase==0u) {
+            rc_cat1_power_down();
+            ft.boot_ms=now; ft.phase=1u;
+        }
+        if (ft.phase==1u) {
+            ir_learn_set_target(TASK_KEYSCAN_TV_POWER);
+            if (ir_learn_start()) ft.phase=2u;
+            else if ((uint32_t)(now-ft.boot_ms)>=1000u) {
+                uint16_t block=0u;
+                memset(p,0,8u);
+                p[1]=ir_learn_last_start_error();
+                if (p[1]==IR_LEARN_START_NO_MEMORY) block=(uint16_t)heap_largest_block();
+                p[2]=(uint8_t)block; p[3]=(uint8_t)(block>>8);
+                if (ft_send(FT_IR_RX,p,8u)) ft.cmd=ft.phase=0;
+            }
+            break;
+        }
+        if (ft.phase==2u) {
+            p[0]=1u;
+            if (ft_send(FT_IR_RX,p,1u)) ft.phase=3u;
+            break;
+        }
+        ir_learn_process();
+        if (ir_learn_is_active()) break;
+        w=ir_learn_wave();
+        memset(p,0,8u);
+        if (w) {
+            p[0]=1u; p[1]=(uint8_t)w->kind;
+            frame=(w->kind==IR_NEC_KIND) ? 0u : w->frame;
+            if (w->kind==IR_NEC_KIND) {
+                for (i=0u; i<32u && (uint16_t)(3u+2u*i)<w->count; ++i) {
+                    uint16_t space=w->widths[3u+2u*i];
+                    if (space>=1250u && space<=2100u) frame |= (1UL<<i);
+                }
+            }
+            p[2]=(uint8_t)frame; p[3]=(uint8_t)(frame>>8);
+            p[4]=(uint8_t)(frame>>16); p[5]=(uint8_t)(frame>>24);
+            p[6]=(uint8_t)w->period_ticks; p[7]=(uint8_t)(w->period_ticks>>8);
+        }
+        if (ft_send(FT_IR_RX,p,8u)) {
+            if (w) ir_learn_discard();
+            ft.cmd=ft.phase=0;
+        }
+        break;
+    }
     case FT_VOICE_START:
     case FT_VOICE_STOP:
         if (ft.cmd==FT_VOICE_START) {
@@ -163,7 +216,7 @@ int vcr_factory_poll(void)
             if (!rc_cat1_is_powered()) { rc_cat1_power_up(); ft.boot_ms=now; }
             ft.phase=1; ft.baud=0;
         }
-        if (now-ft.boot_ms<3500u) break;
+        if (now-ft.boot_ms<(ft.cmd==FT_BAT ? FT_BAT_SETTLE_MS : FT_CAT1_SETTLE_MS)) break;
         if (ft.cmd==FT_BAT) {
             if (bat_adc_factory_sample(&mv)!=0) { ft_error(FT_BAT); break; }
             p[0]=(uint8_t)mv; p[1]=(uint8_t)(mv>>8);
