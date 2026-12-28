@@ -110,18 +110,20 @@ int main(void){unsigned i;
  learned_test_key=0;
  /* Every remaining non-power learned key preserves its Bluetooth mapping.
   * K12（电视机业务）按表 B.1 固定切电视并只发红外，不在此列；K23（机顶盒业务/直播）
-  * 在机顶盒模式下走 HID。 */
+  * 在目标1机顶盒模式下走 HID，但每次还必须同时给电视发切信源红外（客户2026-12-28要求）。 */
  {unsigned list[2]={23,11},n;
  for(n=0;n<2;n++){
-  unsigned k=list[n],t=36000+n*1000,h=hid_presses,ir=ir_presses;
+  unsigned k=list[n],t=36000+n*1000,h=hid_presses,ir=ir_presses,v=tv_ir_presses;
   connected=true;learned_test_key=k;
   task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
   scan(t,1u<<k,k);scan(t+20,1u<<k,0);
-  assert(hid_presses==h+1&&last_hid_key==k&&ir_presses==ir);
+  if(k==23)assert(hid_presses==h+1&&last_hid_key==k&&ir_presses==ir+1&&tv_ir_presses==v+1);
+  else assert(hid_presses==h+1&&last_hid_key==k&&ir_presses==ir&&tv_ir_presses==v);
   scan(t+30,0,0);scan(t+70,0,0);
-  connected=false;
+  connected=false;ir=ir_presses;v=tv_ir_presses;
   scan(t+100,1u<<k,k);scan(t+120,1u<<k,0);
-  assert(ir_presses==ir+1&&last_ir_key==k&&hid_presses==h+1);
+  if(k==23)assert(ir_presses==ir+2&&tv_ir_presses==v+1&&last_ir_key==k&&hid_presses==h+1);
+  else assert(ir_presses==ir+1&&tv_ir_presses==v&&last_ir_key==k&&hid_presses==h+1);
   scan(t+130,0,0);scan(t+170,0,0);
  }
  learned_test_key=0;}
@@ -641,8 +643,8 @@ int main(void){unsigned i;
   s_ctrl_flags=0u;ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
   ir_dl_mock=0u;ir_dl_tv_only=0u;
  }
- /* 表 B.1 脚注 c：目标 1、未连蓝牙时，电视模式按 K23 先发电视红外再发机顶盒红外并切 STB；
-  * 已在 STB 模式按 K23 只发机顶盒红外，不再补发电视。 */
+ /* 2026-12-28 客户要求：目标1普通双控未连蓝牙时，K23 每次按下都先发电视切信源红外，
+  * 再发机顶盒红外并切 STB；已在 STB 模式/重复按也必须再次给电视发。 */
  {
   unsigned t=296000, irx, v;
   pm_value=PM_STATE_WORKING;connected=false;ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
@@ -657,10 +659,27 @@ int main(void){unsigned i;
   scan(t+30,1u<<23,0);scan(t+40,0,0);scan(t+80,0,0);
   irx=ir_presses;v=tv_ir_presses;
   scan(t+100,1u<<23,23);scan(t+120,1u<<23,0);
-  assert(ir_presses==irx+1&&tv_ir_presses==v&&last_ir_key==23);
+  assert(ir_presses==irx+2&&tv_ir_presses==v+1&&last_ir_key==23);
   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
   scan(t+130,1u<<23,0);scan(t+140,0,0);scan(t+180,0,0);
   task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+ }
+ /* 目标1、BLE已连接：STB模式下连续按两次K23，每次都必须电视红外+HID各一次，
+  * 第二次不能因已在STB模式跳过电视切信源。 */
+ {
+  unsigned t=298000,i;
+  pm_value=PM_STATE_WORKING;connected=true;ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  s_ctrl_flags=0u;ir_dl_mock=0u;ir_dl_tv_only=0u;
+  task_keyscan_set_control_mode(TASK_KEYSCAN_MODE_STB);
+  scan(t-200,0,0);scan(t-160,0,0);
+  for(i=0;i<2;i++){
+   unsigned tt=t+i*120u,h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(tt,1u<<23,23);scan(tt+20,1u<<23,0);
+   assert(ir_presses==ir+1&&tv_ir_presses==v+1&&last_ir_key==23);
+   assert(hid_presses==h+1&&last_hid_key==23);
+   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+   scan(tt+30,1u<<23,0);scan(tt+40,0,0);scan(tt+80,0,0);
+  }
  }
  /* KEY_DEBOUNCE_MS 2026-12-15 由 20 降到 10 ms：轻触 15 ms 必须能发码
   * （旧值 20 时 15 ms 不足，会走 debounce drop）；5 ms 就松的仍然丢弃。 */

@@ -183,8 +183,8 @@ static bool s_hid_key_sent;
  * 主动切换方式：
  *   组合键 音量+ & 主页 -> 切机顶盒（§6.1.3）
  *   组合键 音量+ & 菜单 -> 切电视  （§6.1.3）
- *   直播业务键：电视模式（含仅下载 irtv 后临时控电视 tv_only）下先补发电视指令，
- *               再切机顶盒并向机顶盒发送（脚注 c）
+ *   直播业务键：目标1普通双控每次按下都先向电视发切信源指令，再切机顶盒并向
+ *               机顶盒发送（含已在机顶盒模式/重复按；目标2/3/4保持原锁定策略）
  *   电视机业务键：切电视并只发电视（脚注 d）
  * 模式为易失状态，休眠/复位后回到默认机顶盒模式。 */
 #define CONTROL_MODE_STB 0u
@@ -580,8 +580,8 @@ static void task_keyscan_hid_flush_deferred(void)
     unsigned budget = 4u;
     if (cat1_modem_is_busy()) return;
     /* 下载红外帧持有 524B 波形缓冲，发送期间做 GATT 通知的 520B 堆探针会返回
-     * GATT_RES_INSUFFICIENT_RESOURCES(17)。K23 电视模式先发电视红外再发机顶盒
-     * HID，必须等红外帧结束并释放波形后再发 HID。 */
+     * GATT_RES_INSUFFICIENT_RESOURCES(17)。K23 目标1普通双控每次先发电视红外再发
+     * 机顶盒 HID，必须等红外帧结束并释放波形后再发 HID。 */
     if (ir_tx_pending()) return;
     if (!stb_ble_link_active()) { hid_defer_clear(); return; }
     if (s_hid_reset_pending) {
@@ -1154,9 +1154,9 @@ static void task_keyscan_process_core(void)
                     /* 双控路由（GY/T 407-2024 表 B.1 控制对象 + 脚注 c/d）：
                      *   电视电源  : 固定电视机（IR-only）
                      *   机顶盒电源: 固定机顶盒（HID；断连时走红外下载层）
-                     *   直播业务  : 符合表 B.1 脚注 c：电视模式（含仅下 irtv 的 tv_only）下先向电视发一帧，
-                     *               再切机顶盒并向机顶盒发送；已在机顶盒模式则直接发机顶盒
-                     *               （仅电视目标保持静默）
+                     *   直播业务  : 目标1普通双控每次按下都先向电视发切信源红外，再发机顶盒键值并切到
+                     *               机顶盒模式；即使已在机顶盒模式也要重发电视切信源，避免电视漏收首帧
+                     *               后无法再切回机顶盒。目标2/3/4保持原锁定策略（仅电视目标静默）
                      *   电视机业务: 切电视并只发电视（IR-only，不发 HID，脚注 d）
                      *   频道±/回看: 控制对象=机顶盒，仅机顶盒模式下生效；电视模式完全不发
                      *   语音      : BLE-only，不发红外
@@ -1170,9 +1170,9 @@ static void task_keyscan_process_core(void)
                         if (stb_muted) {
                             /* 仅电视机：锁定电视，不切机顶盒 */
                         } else {
-                            /* 表 B.1 脚注 c：电视模式（tv_only 也视为正在控电视，优先使用下载的 irtv）
-                             * 下先向电视机发送指令，再进入机顶盒模式并向机顶盒发送。 */
-                            if (mode == CONTROL_MODE_TV || tv_only) {
+                            /* 目标1普通双控：每次K23都先向电视发切信源（含已在机顶盒模式/重复按），
+                             * 再进入机顶盒模式并向机顶盒发送；目标2/3保持原有条件路由。 */
+                            if (target == CTRL_TARGET_TV_STB || mode == CONTROL_MODE_TV || tv_only) {
                                 s_ir_key_routed = ir_send_key_tv((uint8_t)key_active) || s_ir_key_routed;
                             }
                             if (!biz_muted) {
