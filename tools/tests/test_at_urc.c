@@ -2,6 +2,12 @@
 #define RCHS_ENFORCE 0u   /* 老用例不涉及绑定握手 */
 #include "rc_hs.c"
 #include "cat1_skt_udp.c"
+static char s_last_at[CAT1_AT_LINE_MAX];
+static void capture_at(const char *s,unsigned n)
+{
+ size_t len=0;while(len<n&&len+1<sizeof(s_last_at)&&s[len]){s_last_at[len]=s[len];len++;}
+ s_last_at[len]=0;
+}
 static void route(const char *in,char *out)
 {
  unsigned n=0;while(*in){char c=*in++;unsigned taken=cat1_skt_udp_feed_char(c);
@@ -39,15 +45,66 @@ int main(void){char out[2048];uint8_t sim[20],len;const char *data="+ECICCID: 89
  assert(s_setup_phase==SETUP_PHASE_ATE0_PENDING);
  cat1_setup_on_diag_done(SETUP_PHASE_ATE0,1u);
  assert(s_setup_phase==SETUP_PHASE_CEREG);
- puts("CAT1 RX: interleaved CSCON/ECSONMI, full ICCID/CCLK/ECSORF/CME lines, incomplete ICCID retention, ATE1 echo ICCID/ECSOCR id, CSCON->ATE0->CEREG PASS");return 0;}
+ /* ECDNS: strict dotted IPv4 parser, quoted/unquoted/echo, reject bad replies */
+ assert(cat1_ipv4_valid("117.134.1.6",11)&&cat1_ipv4_valid("0.0.0.0",7));
+ assert(!cat1_ipv4_valid("117.134.1.999",13)&&!cat1_ipv4_valid("117.134.1",9));
+ assert(!cat1_ipv4_valid("117.134.1.6 ",12)&&!cat1_ipv4_valid("2001:db8::1",10));
+ strcpy(s_modem_rsp,"AT+ECDNS=\"ykqsjcj.cavbd.cn\"\r\n+ECDNS: \"117.134.1.6\"\r\n\r\nOK\r\n");
+ assert(!cat1_setup_parse_ecdns_ip()&&!strcmp(s_remote_ip,"117.134.1.6"));
+ strcpy(s_modem_rsp,"\r\n+ECDNS: 117.134.1.6\r\nOK\r\n");
+ assert(!cat1_setup_parse_ecdns_ip()&&!strcmp(s_remote_ip,"117.134.1.6"));
+ strcpy(s_modem_rsp,"+ECDNS: \"117.134.1.256\"\r\nOK\r\n");
+ assert(cat1_setup_parse_ecdns_ip()==-1&&!s_remote_ip[0]);
+ strcpy(s_modem_rsp,"+ECDNS: \"2001:db8::1\"\r\nOK\r\n");
+ assert(cat1_setup_parse_ecdns_ip()==-1&&!s_remote_ip[0]);
+ strcpy(s_modem_rsp,"\r\nOK\r\n");
+ assert(cat1_setup_parse_ecdns_ip()==-1&&!s_remote_ip[0]);
+ /* CGPADDR -> DNS command (31s transactional wait) -> parsed IP -> CLOSE */
+ cat1_skt_udp_setup_reset();s_baud_phase=BAUD_SYNC_DONE;
+ cat1_setup_on_diag_done(SETUP_PHASE_CGPADDR,1u);
+ assert(s_setup_phase==SETUP_PHASE_DNS_PENDING);
+ assert(cat1_skt_udp_setup_step()==CAT1_SETUP_BUSY);
+ assert(s_setup_phase==SETUP_PHASE_DNS);
+ assert(!strcmp(s_last_at,"AT+ECDNS=\"ykqsjcj.cavbd.cn\""));
+ assert(s_at_total_wait_ms==CAT1_DNS_AT_WAIT_MS&&s_at_total_wait_ms>30000u);
+ strcpy(s_modem_rsp,"+ECDNS: \"117.134.1.6\"\r\nOK\r\n");
+ cat1_setup_on_diag_done(SETUP_PHASE_DNS,1u);
+ assert(s_setup_phase==SETUP_PHASE_CLOSE_PENDING&&!strcmp(s_remote_ip,"117.134.1.6"));
+ cat1_modem_finish(CAT1_MODEM_OK);
+ /* No reply: setup must fail at DNS timeout and keep no stale/domain address */
+ cat1_skt_udp_setup_reset();s_baud_phase=BAUD_SYNC_DONE;
+ cat1_setup_on_diag_done(SETUP_PHASE_CGPADDR,1u);
+ now_ms+=10u;
+ assert(cat1_skt_udp_setup_step()==CAT1_SETUP_BUSY&&s_setup_phase==SETUP_PHASE_DNS);
+ now_ms+=CAT1_DNS_AT_WAIT_MS;
+ assert(cat1_skt_udp_setup_step()==CAT1_SETUP_FAIL);
+ assert(s_setup_phase==SETUP_PHASE_FAIL&&!s_remote_ip[0]);
+ /* Invalid OK reply also fails, never carries previous resolution */
+ strcpy(s_remote_ip,"117.134.1.6");strcpy(s_modem_rsp,"+ECDNS: \"300.1.1.1\"\r\nOK\r\n");
+ cat1_setup_on_diag_done(SETUP_PHASE_DNS,1u);
+ assert(s_setup_phase==SETUP_PHASE_FAIL&&!s_remote_ip[0]);
+ /* ECSOST uses numeric ECDNS result for both data and OTA ports */
+ s_sock_id=0u;s_at_active=0u;strcpy(s_remote_ip,"117.134.1.6");s_last_at[0]=0;
+ {uint8_t frame=0x68;
+  assert(cat1_skt_udp_send_begin_wait_ex(&frame,1u,1000u,1u,CAT1_UDP_REMOTE_PORT)==CAT1_MODEM_BUSY);
+  assert(!strcmp(s_last_at,"AT+ECSOST=0,117.134.1.6,18888,1,68"));
+  cat1_modem_finish(CAT1_MODEM_OK);s_last_at[0]=0;
+  assert(cat1_skt_udp_send_begin_wait_ex(&frame,1u,1000u,1u,CAT1_OTA_REMOTE_PORT)==CAT1_MODEM_BUSY);
+  assert(!strcmp(s_last_at,"AT+ECSOST=0,117.134.1.6,18889,1,68"));
+  cat1_modem_finish(CAT1_MODEM_OK);s_last_at[0]=0;
+  /* unresolved domain must never be sent as remote_addr */
+  s_remote_ip[0]=0;
+  assert(cat1_skt_udp_send_begin_wait_ex(&frame,1u,1000u,1u,CAT1_UDP_REMOTE_PORT)==CAT1_MODEM_FAIL);
+  assert(!s_last_at[0]);}
+ puts("CAT1 RX: CSCON/ECSONMI/ICCID/CCLK/ECSOCR, ECDNS IPv4 parse/timeout, ECSOST resolved IP data:18888 ota:18889 PASS");return 0;}
 
 volatile uint16_t USART1_CAT1_RX_HEAD,USART1_CAT1_RX_TAIL;
 uint8_t USART1_CAT1_RxPop(uint8_t *b){(void)b;return 0;}
 void USART1_CAT1_RxFlush(void){}
 void USART1_CAT1_RxSync(void){}
 uint32_t USART1_CAT1_RxDropCount(void){return 0;}
-void usart1_at_send(char *s,unsigned n){(void)s;(void)n;}
-int usart1_at_send_pump(char *s,unsigned n,void (*fn)(void)){(void)s;(void)n;(void)fn;return 0;}
+void usart1_at_send(char *s,unsigned n){capture_at(s,n);}
+int usart1_at_send_pump(char *s,unsigned n,void (*fn)(void)){capture_at(s,n);(void)fn;return 0;}
 int cat1_time_sync_from_cclk_rsp(const char *rsp){(void)rsp;return 0;}
 
 int USART1_CAT1_SetBaudrate(uint32_t baud){(void)baud;return 0;}

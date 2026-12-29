@@ -366,13 +366,33 @@ int main(void){unsigned i;
     assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
     assert(hid_presses==h+1&&ir_presses==ir+1&&tv_ir_presses==v+1&&last_ir_key==23);}
    scan(t+130,(1u<<23),0);scan(t+140,0,0);scan(t+200,0,0);scan(t+220,0,0);}
-  /* 恢复出厂必须把控制目标清回默认 1 */
+  /* 恢复出厂必须把控制目标清回出厂默认 2（电视机电源+机顶盒单控），不启用双控切换 */
   ctrl_target_mock=3u;ctrl_save_mock=0u;task_keyscan_set_ctrl_target(3u);
   clear_ok=true;store_ok=true;
   scan(250000,(1u<<13)|(1u<<7),0);scan(253000,(1u<<13)|(1u<<7),0);
   scan(253010,0,0);scan(253020,1u<<3,3);
-  assert(ctrl_save_mock==1u&&ctrl_target_mock==1u);
+  assert(ctrl_save_mock==1u&&ctrl_target_mock==2u);
   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+  /* 恢复出厂后 K12 不切电视，K23 只发机顶盒；K1 仍可单独控电视电源。
+   * 确认后蓝灯亮 FACTORY_RST_LED_ON_MS(2s) 才回到 IDLE，按键用例放到 255.1s 后。 */
+  {unsigned h=hid_presses,ir=ir_presses,v=tv_ir_presses;
+   scan(255100,0,0);scan(255140,0,0);
+   scan(255200,(1u<<12),12);scan(255220,(1u<<12),0);
+   assert(hid_presses==h&&ir_presses==ir&&tv_ir_presses==v);
+   scan(255230,0,0);scan(255270,0,0);
+   scan(255300,(1u<<23),23);scan(255320,(1u<<23),0);
+   assert(hid_presses==h+1&&last_hid_key==23&&ir_presses==ir&&tv_ir_presses==v);
+   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_STB);
+   scan(255330,0,0);scan(255370,0,0);
+   scan(255400,2,1);scan(255420,2,0);scan(255430,0,0);scan(255460,0,0);
+   assert(ir_presses==ir+1&&last_ir_key==1&&tv_ir_presses==v+1&&hid_presses==h+1);}
+  /* 只有 APP 重新设置目标 1 才恢复 K12 切换电视的双控能力 */
+  ctrl_target_mock=1u;task_keyscan_set_ctrl_target(1u);
+  {unsigned ir=ir_presses,v=tv_ir_presses;
+   scan(255500,(1u<<12),12);scan(255520,(1u<<12),0);
+   assert(ir_presses==ir+1&&tv_ir_presses==v+1&&last_ir_key==12);
+   assert(task_keyscan_control_mode()==TASK_KEYSCAN_MODE_TV);}
+  scan(255530,(1u<<12),0);scan(255540,0,0);scan(255580,0,0);
  }
  /* 按键确认灯：确认按下即点亮，不再等路由结果；颜色由模式与蓝牙连接决定。
   *   语音键        -> 任何模式都蓝灯

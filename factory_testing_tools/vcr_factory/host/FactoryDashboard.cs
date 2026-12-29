@@ -33,7 +33,7 @@ namespace VcrFactory {
                 case 2: return "固件版本";
                 case 3: return "29 键";
                 case 4: return "电池电压 (mV)";
-                case 5: return "红外发送 (NEC 38k + RC6 36k)";
+                case 5: return "红外发送 (NEC 38k 双码)";
                 case 6: return "CAT1 UART";
                 case 7: return "SIM ICCID";
                 case ChipIdTest: return "芯片 ChipID";

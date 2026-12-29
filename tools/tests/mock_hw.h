@@ -84,7 +84,7 @@ static bool ble_upg_is_subscribed(void){return upg_sub_mock != 0u;}
 /* 恢复出厂清键值覆盖层：用例可通过 store_erase_mock 观察调用 */
 static unsigned store_erase_mock;
 static bool upg_store_erase_all(void){++store_erase_mock;return true;}
-/* 控制目标持久化：默认 1（电视机和机顶盒）；用例可改 ctrl_target_mock */
+/* 控制目标持久化桩：夹具默认 1 便于通用路由用例走双控；出厂默认 2 由 test_upg_flow 验证真实存储实现 */
 static uint8_t ctrl_target_mock = 1u;
 static unsigned ctrl_save_mock;
 static uint8_t upg_ctrl_target_load(void){return ctrl_target_mock;}

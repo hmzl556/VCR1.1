@@ -1,7 +1,7 @@
 /**
  * @file cat1_skt_udp.c
- * @brief 模组 UDP AT（NT26 方案 B）：诊断 AT → CGATT/CGPADDR → ECSOCL → ECSOCR → ECSONMI → ECSOST；
- *        下行 +ECSONMI URC + ECSORF 主动读。
+ * @brief 模组 UDP AT（NT26 方案 B）：诊断 AT → CGATT/CGPADDR → ECDNS → ECSOCL → ECSOCR → ECSONMI → ECSOST；
+ *        下行 +ECSONMI URC + ECSORF 主动读。ECSOST 远端地址只填 ECDNS 解析出的 IPv4。
  */
 #include "cat1_skt_udp.h"
 #include "cat1_usart1.h"
@@ -47,6 +47,8 @@ typedef enum {
 	SETUP_PHASE_CGATT_RETRY_WAIT, /* CGATT=0，间隔后再查 */
 	SETUP_PHASE_CGPADDR_PENDING,
 	SETUP_PHASE_CGPADDR,
+	SETUP_PHASE_DNS_PENDING,    /* 域名解析：发 AT+ECDNS */
+	SETUP_PHASE_DNS,            /* 等 +ECDNS: "IPv4" */
 	SETUP_PHASE_CLOSE_PENDING,
 	SETUP_PHASE_CLOSE,
 	SETUP_PHASE_CREATE_QUIET,   /* ECSOCR 前静默：等 BAT_IN 回落电压恢复 */
@@ -63,6 +65,14 @@ static uint8_t  s_sock_id = 255u;
 static char     s_modem_line[CAT1_AT_LINE_MAX];
 static char     s_ecsonmi_line[CAT1_ECSONMI_LINE_MAX];
 static char     s_modem_rsp[CAT1_MODEM_RSP_CAP];
+
+/* RW_IRAM1 已满（见 ble_dtss.sct）；解析结果放 RW_IRAM0 的 ZI 余量。 */
+#ifdef __CC_ARM
+#define CAT1_RAM0_ZI __attribute__((section("IRAM0"), zero_init))
+#else
+#define CAT1_RAM0_ZI
+#endif
+static char     s_remote_ip[CAT1_REMOTE_IP_MAX] CAT1_RAM0_ZI;
 
 /* ICCID (SIM卡号) 捕获: AT+ECICCID 响应原文(实测可含字母), 供心跳 Tag0x0A 使用 */
 static uint8_t  s_iccid_raw[20];
@@ -1385,6 +1395,106 @@ static void cat1_setup_log_rsp(const char *tag)
 	}
 }
 
+/** 严格校验点分十进制 IPv4（四段 0..255，无 IPv6/尾随字符） */
+static uint8_t cat1_ipv4_valid(const char *p, size_t len)
+{
+	size_t i;
+	uint8_t groups = 0u;
+	uint8_t digits = 0u;
+	unsigned value = 0u;
+
+	if (p == NULL || len == 0u || len >= CAT1_REMOTE_IP_MAX) {
+		return 0u;
+	}
+	for (i = 0u; i < len; i++) {
+		char c = p[i];
+
+		if (c >= '0' && c <= '9') {
+			if (digits >= 3u) {
+				return 0u;
+			}
+			value = value * 10u + (unsigned)(c - '0');
+			if (value > 255u) {
+				return 0u;
+			}
+			digits++;
+		} else if (c == '.') {
+			if (digits == 0u || groups >= 3u) {
+				return 0u;
+			}
+			groups++;
+			digits = 0u;
+			value = 0u;
+		} else {
+			return 0u;
+		}
+	}
+	return (digits != 0u && groups == 3u) ? 1u : 0u;
+}
+
+static uint8_t cat1_host_is_ipv4_literal(void)
+{
+	return cat1_ipv4_valid(CAT1_UDP_REMOTE_HOST, strlen(CAT1_UDP_REMOTE_HOST));
+}
+
+/** ECSOST 可用的数值远端地址；域名尚未解析成功时返回 NULL，禁止回退成域名。 */
+static const char *cat1_remote_ipv4(void)
+{
+	if (s_remote_ip[0] != '\0') {
+		return s_remote_ip;
+	}
+	return (cat1_host_is_ipv4_literal() != 0u) ? CAT1_UDP_REMOTE_HOST : NULL;
+}
+
+/** 解析 "+ECDNS: \"117.134.1.6\""（兼容无引号/ATE1 回显）；成功才更新缓存。 */
+static int cat1_setup_parse_ecdns_ip(void)
+{
+	const char *line = s_modem_rsp;
+
+	s_remote_ip[0] = '\0';
+	while (line != NULL && *line != '\0') {
+		const char *end = line;
+		const char *p;
+		const char *q;
+		size_t n;
+
+		while (*end != '\0' && *end != '\r' && *end != '\n') {
+			end++;
+		}
+		p = line;
+		while (p < end && (*p == ' ' || *p == '\t')) {
+			p++;
+		}
+		if ((size_t)(end - p) >= 7u && memcmp(p, "+ECDNS:", 7u) == 0) {
+			p += 7;
+			while (p < end && (*p == ' ' || *p == '\t')) {
+				p++;
+			}
+			if (p < end && *p == '"') {
+				p++;
+			}
+			q = p;
+			while (q < end && *q != '"' && *q != ' ' && *q != '\t') {
+				q++;
+			}
+			n = (size_t)(q - p);
+			if (cat1_ipv4_valid(p, n) != 0u) {
+				memcpy(s_remote_ip, p, n);
+				s_remote_ip[n] = '\0';
+				return 0;
+			}
+			co_printf("[CAT1 DNS] invalid IPv4 reply: %s\r\n", s_modem_rsp);
+			return -1;
+		}
+		if (*end == '\0') {
+			break;
+		}
+		line = end + 1;
+	}
+	co_printf("[CAT1 DNS] missing +ECDNS IPv4 in reply: %s\r\n", s_modem_rsp);
+	return -1;
+}
+
 static int cat1_setup_parse_ecsocr_id(void)
 {
 	const char *p = s_modem_rsp;
@@ -1654,6 +1764,26 @@ static int cat1_setup_issue_cgpaddr(void)
 	return CAT1_SETUP_BUSY;
 }
 
+static int cat1_setup_issue_dns(void)
+{
+	int cmd_len;
+
+	s_remote_ip[0] = '\0';
+	cmd_len = snprintf(s_modem_line, sizeof(s_modem_line),
+	                   "AT+ECDNS=\"%s\"", CAT1_UDP_REMOTE_HOST);
+	if (cmd_len <= 0 || (size_t)cmd_len >= sizeof(s_modem_line)) {
+		co_printf("[CAT1 DNS] command overflow\r\n");
+		s_setup_phase = SETUP_PHASE_FAIL;
+		return CAT1_SETUP_FAIL;
+	}
+	cat1_send_at_line(s_modem_line);
+	/* ERROR/超时都必须让 setup 失败，不能沿用旧 IP；OK 立即结束事务 */
+	cat1_modem_begin_wait(s_modem_rsp, (unsigned)sizeof(s_modem_rsp), 0u, 0u);
+	s_at_total_wait_ms = CAT1_DNS_AT_WAIT_MS;
+	s_setup_phase = SETUP_PHASE_DNS;
+	return CAT1_SETUP_BUSY;
+}
+
 static int cat1_setup_cgatt_attached(void)
 {
 	return (s_modem_rsp[0] != '\0' && strstr(s_modem_rsp, "+CGATT: 1") != NULL) ? 0 : -1;
@@ -1759,7 +1889,21 @@ static void cat1_setup_on_diag_done(setup_phase_t phase, uint8_t ok)
 		break;
 	case SETUP_PHASE_CGPADDR:
 		cat1_setup_log_rsp("AT+CGPADDR");
-		s_setup_phase = SETUP_PHASE_CLOSE_PENDING;
+		/* 配置为点分 IPv4 时无需 DNS；域名必须先解析成数值地址 */
+		s_setup_phase = (cat1_host_is_ipv4_literal() != 0u)
+		                    ? SETUP_PHASE_CLOSE_PENDING
+		                    : SETUP_PHASE_DNS_PENDING;
+		break;
+	case SETUP_PHASE_DNS:
+		if (ok != 0u && cat1_setup_parse_ecdns_ip() == 0) {
+			cat1_setup_log_rsp("AT+ECDNS");
+			co_printf("[CAT1 DNS] %s -> %s\r\n",
+			          CAT1_UDP_REMOTE_HOST, s_remote_ip);
+			s_setup_phase = SETUP_PHASE_CLOSE_PENDING;
+		} else {
+			co_printf("[CAT1 DNS] resolve %s failed\r\n", CAT1_UDP_REMOTE_HOST);
+			s_setup_phase = SETUP_PHASE_FAIL;
+		}
 		break;
 	case SETUP_PHASE_CLOSE:
 		if (ok != 0u) {
@@ -1848,6 +1992,11 @@ int cat1_skt_udp_setup_step(void)
 				s_setup_phase = SETUP_PHASE_CGATT_RETRY_WAIT;
 				return CAT1_SETUP_BUSY;
 			}
+			if (s_setup_phase == SETUP_PHASE_DNS) {
+				co_printf("[CAT1 DNS] resolve %s failed\r\n", CAT1_UDP_REMOTE_HOST);
+				s_setup_phase = SETUP_PHASE_FAIL;
+				return CAT1_SETUP_FAIL;
+			}
 			if (s_setup_phase == SETUP_PHASE_CREATE) {
 				co_printf("[CAT1 UDP] ECSOCR fail\r\n");
 				s_setup_phase = SETUP_PHASE_FAIL;
@@ -1865,7 +2014,8 @@ int cat1_skt_udp_setup_step(void)
 			    || s_setup_phase == SETUP_PHASE_CEREG
 			    || s_setup_phase == SETUP_PHASE_CSQ || s_setup_phase == SETUP_PHASE_ICCID
 			    || s_setup_phase == SETUP_PHASE_FREQ || s_setup_phase == SETUP_PHASE_CCLK
-			    || s_setup_phase == SETUP_PHASE_CGPADDR || s_setup_phase == SETUP_PHASE_CLOSE) {
+			    || s_setup_phase == SETUP_PHASE_CGPADDR || s_setup_phase == SETUP_PHASE_DNS
+			    || s_setup_phase == SETUP_PHASE_CLOSE) {
 				cat1_setup_on_diag_done(s_setup_phase, 1u);
 			} else if (s_setup_phase == SETUP_PHASE_CGATT) {
 				cat1_setup_log_rsp("AT+CGATT?");
@@ -1898,8 +2048,8 @@ int cat1_skt_udp_setup_step(void)
 				co_printf("[CAT1 UDP] ECSOCR sock=%u\r\n", (unsigned)s_sock_id);
 				s_setup_phase = SETUP_PHASE_ECSONMI_PENDING;
 			} else if (s_setup_phase == SETUP_PHASE_ECSONMI) {
-				co_printf("[CAT1 UDP] ready sock=%u -> %s data:%u ota:%u\r\n",
-				          (unsigned)s_sock_id, CAT1_UDP_REMOTE_HOST,
+				co_printf("[CAT1 UDP] ready sock=%u -> %s (%s) data:%u ota:%u\r\n",
+				          (unsigned)s_sock_id, CAT1_UDP_REMOTE_HOST, cat1_remote_ipv4(),
 				          (unsigned)CAT1_UDP_REMOTE_PORT,
 				          (unsigned)CAT1_OTA_REMOTE_PORT);
 				cat1_rx_discard_all();
@@ -1953,6 +2103,9 @@ int cat1_skt_udp_setup_step(void)
 	}
 	if (s_setup_phase == SETUP_PHASE_CGPADDR_PENDING) {
 		return cat1_setup_issue_cgpaddr();
+	}
+	if (s_setup_phase == SETUP_PHASE_DNS_PENDING) {
+		return cat1_setup_issue_dns();
 	}
 	if (s_setup_phase == SETUP_PHASE_CLOSE_PENDING) {
 		return cat1_setup_issue_close();
@@ -2057,6 +2210,7 @@ cat1_modem_result_t cat1_skt_udp_send_begin_wait_ex(const uint8_t *payload, uint
                                                     uint16_t remote_port)
 {
 	char *line = s_modem_line;
+	const char *remote_ip;
 	unsigned prefix_len;
 	unsigned hex_cap;
 
@@ -2071,6 +2225,11 @@ cat1_modem_result_t cat1_skt_udp_send_begin_wait_ex(const uint8_t *payload, uint
 	if (cat1_modem_is_busy() != 0u) {
 		return CAT1_MODEM_BUSY;
 	}
+	remote_ip = cat1_remote_ipv4();
+	if (remote_ip == NULL) {
+		co_printf("[CAT1 UDP] ECSOST host unresolved: %s\r\n", CAT1_UDP_REMOTE_HOST);
+		return CAT1_MODEM_FAIL;
+	}
 
 	CAT1_UDP_LOG("[CAT1 UDP] ECSOST enter len=%u port=%u\r\n",
 	          (unsigned)len, (unsigned)remote_port);
@@ -2078,7 +2237,7 @@ cat1_modem_result_t cat1_skt_udp_send_begin_wait_ex(const uint8_t *payload, uint
 	prefix_len = (unsigned)snprintf(line, sizeof(s_modem_line),
 	                                "AT+ECSOST=%u,%s,%u,%u,",
 	                                (unsigned)s_sock_id,
-	                                CAT1_UDP_REMOTE_HOST,
+	                                remote_ip,
 	                                (unsigned)remote_port,
 	                                (unsigned)len);
 	if (prefix_len >= sizeof(s_modem_line)) {
@@ -2118,6 +2277,7 @@ void cat1_skt_udp_setup_reset(void)
         s_baud_round = 0U;
 		s_setup_phase = SETUP_PHASE_IDLE;
 		s_sock_id = 255u;
+		s_remote_ip[0] = '\0';
 		cat1_ecsonmi_pending_clear();
 		s_idle_ecsorf_active = 0u;
 		s_cgatt_wait_start_ms = 0u;

@@ -606,9 +606,11 @@ typedef struct {
     uint8_t  target;       /* CTRL_TARGET_*（1~4） */
     uint8_t  ver;
     uint16_t reserved;
-    uint16_t crc;          /* 覆盖前 12 字节 */
+    uint16_t crc;          /* 覆盖 crc 字段之前的 8 字节，不能把 crc 自身算入 */
     uint16_t reserved2;
 } upg_ctrl_rec_t;
+
+#define UPG_CTRL_CRC_LEN  8u   /* magic(4)+target(1)+ver(1)+reserved(2)，不含 crc 自身及 reserved2 */
 
 uint8_t upg_ctrl_target_load(void)
 {
@@ -620,7 +622,7 @@ uint8_t upg_ctrl_target_load(void)
     if (r.magic != CTRL_CFG_MAGIC || r.ver != CTRL_CFG_VER) {
         return CTRL_CFG_DEFAULT;
     }
-    if (r.crc != upg_crc16((const uint8_t *)&r, 12u, 0u)) {
+    if (r.crc != upg_crc16((const uint8_t *)&r, UPG_CTRL_CRC_LEN, 0u)) {
         return CTRL_CFG_DEFAULT;
     }
     if (r.target < CTRL_TARGET_TV_STB || r.target > CTRL_TARGET_TV_ONLY) {
@@ -640,7 +642,7 @@ bool upg_ctrl_target_save(uint8_t target)
     r.magic  = CTRL_CFG_MAGIC;
     r.target = target;
     r.ver    = CTRL_CFG_VER;
-    r.crc    = upg_crc16((const uint8_t *)&r, 12u, 0u);
+    r.crc    = upg_crc16((const uint8_t *)&r, UPG_CTRL_CRC_LEN, 0u);
 
     if (Qflash_Erase_Sector(FLASH_CTRL_CFG_START) != FlashOperationSuccess) {
         co_printf("[UPG ] ctrl erase fail\r\n");

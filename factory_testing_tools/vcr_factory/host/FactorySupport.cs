@@ -51,6 +51,8 @@ namespace VcrFactory {
         public uint KeyMask(){uint m=0;foreach(string token in Keys.Split(',')){int n;if(!Int32.TryParse(token,out n)||n<1||n>29)return 0;uint bit=1u<<(n-1);if((m&bit)!=0)return 0;m|=bit;}return m;}
         // TestOrder stores the enabled projects and their display order.
         public string TestOrder="13,2,3,4,6,7,5,14,8,12", IrK1="NEC,51,DC", IrK2="RC6,26,0C";
+        // Current APP1 sends standard GY/T 407 NEC for both K1 TV power and K2 STB power.
+        public string IrTxK1="NEC,51,DC", IrTxK2="NEC,3A,DC";
         public int TimeoutSeconds=20, KeySeconds=180, RecordingSeconds=120, ScanSeconds=30;
         static string MigrateOrder(string value) {
             if(String.IsNullOrEmpty(value))return value;
@@ -91,6 +93,8 @@ namespace VcrFactory {
                 if(k=="TestOrder"){a.TestOrder=MigrateOrder(v);continue;}
                 if(k=="IrK1"){a.IrK1=v.ToUpperInvariant();continue;}
                 if(k=="IrK2"){a.IrK2=v.ToUpperInvariant();continue;}
+                if(k=="IrTxK1"){a.IrTxK1=v.ToUpperInvariant();continue;}
+                if(k=="IrTxK2"){a.IrTxK2=v.ToUpperInvariant();continue;}
                 if(k=="Station"){a.Station=v;continue;}
                 if(k=="Operator"){a.Operator=v;continue;}
                 if(k=="SbcDecoder") {a.SbcDecoder=v;continue;}
@@ -148,6 +152,8 @@ namespace VcrFactory {
             const string infrared=@"^(NEC|RC6),[0-9A-F]{2},[0-9A-F]{2}$";
             if(!Regex.IsMatch(IrK1,infrared))return "IrK1";
             if(!Regex.IsMatch(IrK2,infrared))return "IrK2";
+            if(!Regex.IsMatch(IrTxK1,infrared))return "IrTxK1";
+            if(!Regex.IsMatch(IrTxK2,infrared))return "IrTxK2";
             if(RssiAverageMin<-127 || RssiAverageMin>0)return "RssiAverageMin";
             if(RssiSamples<1 || RssiSamples>100)return "RssiSamples";
             if(String.IsNullOrWhiteSpace(Station))return "Station";
@@ -163,7 +169,7 @@ namespace VcrFactory {
             return null;
         }
         public string[] Lines() {
-            return new[]{"Keys="+Keys,"TestOrder="+TestOrder,"IrK1="+IrK1,"IrK2="+IrK2,"TimeoutSeconds="+TimeoutSeconds,"KeySeconds="+KeySeconds,"Station="+Station,"Operator="+Operator,"RssiAverageMin="+RssiAverageMin,"RssiSamples="+RssiSamples,"BatMin="+BatMin,"BatMax="+BatMax,"AmpMin="+F(AmpMin),"AmpMax="+F(AmpMax),"FreqMin="+F(FreqMin),"FreqMax="+F(FreqMax),
+            return new[]{"Keys="+Keys,"TestOrder="+TestOrder,"IrK1="+IrK1,"IrK2="+IrK2,"IrTxK1="+IrTxK1,"IrTxK2="+IrTxK2,"TimeoutSeconds="+TimeoutSeconds,"KeySeconds="+KeySeconds,"Station="+Station,"Operator="+Operator,"RssiAverageMin="+RssiAverageMin,"RssiSamples="+RssiSamples,"BatMin="+BatMin,"BatMax="+BatMax,"AmpMin="+F(AmpMin),"AmpMax="+F(AmpMax),"FreqMin="+F(FreqMin),"FreqMax="+F(FreqMax),
               "SnrMin="+F(SnrMin),"ThdMax="+F(ThdMax),"LossMax="+F(LossMax),"SbcDecoder="+SbcDecoder,"RecordingSeconds="+RecordingSeconds,"ScanSeconds="+ScanSeconds,"Confirmed="+(Confirmed?"1":"0")};
         }
         public void Save(string file) {

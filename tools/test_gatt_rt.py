@@ -471,7 +471,7 @@ static void do_read(int idx)
 
 int main(void)
 {
-    static const uint8_t fw[] = "03100000";
+    static const uint8_t fw[] = "03120000";
     static const uint8_t pnp[7] = {0x01,0x45,0x75,0x71,0x01,0x00,0x03};
     int i;
     assert(ble_device_info_init() == 0);

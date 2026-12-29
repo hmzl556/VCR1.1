@@ -8,14 +8,16 @@
 #ifndef BSP_CAT1_UDP_CONFIG_H
 #define BSP_CAT1_UDP_CONFIG_H
 
-#if 1   /* 0=自己 106.53.179.53，1=赛科 120.48.54.123 */
-#define CAT1_UDP_REMOTE_HOST   "120.48.54.123"     // 服务器地址 赛科
-#else
-#define CAT1_UDP_REMOTE_HOST   "106.53.179.53"     // 服务器地址 自己
-#endif
+/* 数据采集/OTA 服务器域名。NT26 的 AT+ECSOST <remote_addr> 只接受 IP 地址
+ * （手册 §2.11.2.3）；setup 在 CGATT=1/CGPADDR 后先发 AT+ECDNS="<域名>"
+ * 解析出 IPv4，再将该数值地址用于 ECSOST。配置成点分 IPv4 时跳过 DNS。 */
+#define CAT1_UDP_REMOTE_HOST   "ykqsjcj.cavbd.cn"
 
-#define CAT1_UDP_REMOTE_PORT   8888u               // 数据采集 0x6868 + Tag11
-#define CAT1_OTA_REMOTE_PORT   8889u               // OTA 0x41 拉片
+#define CAT1_UDP_REMOTE_PORT   18888u              // 数据采集 0x6868 + Tag11
+#define CAT1_OTA_REMOTE_PORT   18889u              // OTA 0x41 拉片
+
+/** AT+ECDNS 最大响应时间 30s（手册 §2.3.17）；总超时留 1s 余量 */
+#define CAT1_DNS_AT_WAIT_MS    31000u
 
 #define CAT1_ECSO_SOCKET_ID     0u                 // ECSOCR/ECSOCL/ECSOST 使用的 socket id
 #define CAT1_ECSORF_READ_MAX    1024u              // AT+ECSORF 单次读取上限（手册 1–1400）
@@ -96,7 +98,7 @@
 // 模组 AT 应答拼装缓冲（setup 诊断/ECSOCR；不含 ECSTATUS=PHY）
 #define CAT1_MODEM_RSP_CAP      128u
 
-#define CAT1_REMOTE_IP_MAX      20u                // 点分 IPv4 + 预留
+#define CAT1_REMOTE_IP_MAX      20u                // 点分 IPv4 + NUL + 预留（AT+ECDNS 解析结果）
 
 
 /* ====== Tag0x10 按键采集上报编译开关 ====== */

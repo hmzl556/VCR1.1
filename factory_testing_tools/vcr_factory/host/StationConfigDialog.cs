@@ -62,8 +62,10 @@ namespace VcrFactory {
             };
 
             var infrared=AddPage("红外与按键");
-            AddInfrared(infrared,"NEC 红外码 (38k)","IrK1");
-            AddInfrared(infrared,"RC6 红外码 (36k)","IrK2");
+            AddInfrared(infrared,"K1 电视电源码","IrTxK1");
+            AddInfrared(infrared,"K2 机顶盒电源码","IrTxK2");
+            AddInfrared(infrared,"接收 NEC 码","IrK1");
+            AddInfrared(infrared,"接收 RC6 码","IrK2");
             AddNumber(infrared,"按键测试超时","KeySeconds","秒（30～300）");
             AddKeys(infrared,current.KeyMask());
             confirmed.Checked=current.Confirmed;
@@ -275,6 +277,10 @@ namespace VcrFactory {
                 case "TimeoutSeconds": return "通用超时需在 10～120 秒之间。";
                 case "RecordingSeconds": return "录音时长需在 10～120 秒之间。";
                 case "ScanSeconds": return "蓝牙连接时间需在 5～120 秒之间。";
+                case "IrTxK1": return "K1 电视电源码需为 NEC/RC6 加两组两位十六进制数。";
+                case "IrTxK2": return "K2 机顶盒电源码需为 NEC/RC6 加两组两位十六进制数。";
+                case "IrK1": return "接收 NEC 码需为 NEC/RC6 加两组两位十六进制数。";
+                case "IrK2": return "接收 RC6 码需为 NEC/RC6 加两组两位十六进制数。";
                 case "KeySeconds": return "按键测试超时需在 30～300 秒之间。";
                 case "RssiAverageMin": return "平均 RSSI 下限需在 −127～0 dBm 之间。";
                 case "RssiSamples": return "RSSI 采样次数需在 1～100 次之间。";

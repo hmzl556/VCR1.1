@@ -84,18 +84,19 @@
 
 /* 控制目标（GY/T 407-2024 表 E.14 写指令配置，操作码 0x22 指令码 0x01）：
  * 1=电视机和机顶盒（可切模式）/ 2=电视机电源和机顶盒 / 3=仅机顶盒 / 4=仅电视机。
- * APP 下发后掉电保存；恢复出厂清回 1。占用原先预留的最后一个扇区。 */
+ * APP 下发后掉电保存。出厂未配置/恢复出厂默认 2（电视机电源和机顶盒，单控），
+ * 只有 APP 下发目标 1 后才启用双控模式切换。占用原先预留的最后一个扇区。 */
 #define FLASH_CTRL_CFG_START    FLASH_UNALLOCATED_START
 #define FLASH_CTRL_CFG_SIZE     FLASH_UNALLOCATED_SIZE
 #define CTRL_CFG_MAGIC          0x43544346u   /* 'CTCF' */
-#define CTRL_CFG_VER            1u
-#define CTRL_CFG_DEFAULT        1u
+#define CTRL_CFG_VER            2u   /* v2：CRC 不再包含 crc 字段自身，APP 设置的双控目标可跨重启保持 */
 
 /** 控制目标取值（APP「控制模式」下拉，1~4） */
-#define CTRL_TARGET_TV_STB      1u   /* 电视机和机顶盒：可按键切换模式 */
-#define CTRL_TARGET_TV_PWR_STB  2u   /* 电视机电源和机顶盒：锁定机顶盒 */
+#define CTRL_TARGET_TV_STB      1u   /* 电视机和机顶盒：双控，可按键切换模式 */
+#define CTRL_TARGET_TV_PWR_STB  2u   /* 电视机电源和机顶盒：出厂单控，锁定机顶盒 */
 #define CTRL_TARGET_STB_ONLY    3u   /* 仅机顶盒：锁定且电视电源静默 */
 #define CTRL_TARGET_TV_ONLY     4u   /* 仅电视机：锁定电视，机顶盒电源静默 */
+#define CTRL_CFG_DEFAULT        CTRL_TARGET_TV_PWR_STB
 
 #define OTA_UPGRADE_FLAG           0x12345678u
 #define OTA_SUCCESS_FLAG           OTA_UPGRADE_FLAG

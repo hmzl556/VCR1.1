@@ -1451,6 +1451,16 @@ int main(void)
     upg_proto_init();
     s_now = 1000u;
 
+    /* 0) 控制目标出厂默认：未配置(擦除态)必须为 2“电视电源+机顶盒”单控；
+     *    APP 写入 1 后掉电保持双控，恢复写 2 仍可正确读回。 */
+    memset(s_ctrlsec, 0xFF, sizeof(s_ctrlsec));
+    assert(CTRL_CFG_DEFAULT == CTRL_TARGET_TV_PWR_STB);
+    assert(upg_ctrl_target_load() == CTRL_TARGET_TV_PWR_STB);
+    assert(upg_ctrl_target_save(CTRL_TARGET_TV_STB));
+    assert(upg_ctrl_target_load() == CTRL_TARGET_TV_STB);
+    assert(upg_ctrl_target_save(CTRL_TARGET_TV_PWR_STB));
+    assert(upg_ctrl_target_load() == CTRL_TARGET_TV_PWR_STB);
+
     /* 1) 对端订阅 → 发一次认证挑战帧 FA 20 00（52 字节）。
      * APP 靠这条帧判断服务就绪，没收到连 usr1 都不读（信息显示"无"）。 */
     upg_proto_on_link_ready();

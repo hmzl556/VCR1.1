@@ -214,6 +214,8 @@ static uint8_t s_ctrl_flags;
  * 与 s_control_mode 的区别：s_ctrl_target 是能力集、掉电保存；
  * s_control_mode 只表示"当前在操作谁"，仅目标 1 下可被业务键改变。
  * 0 = 本次上电尚未从 Flash 读取（1~4 为有效值）。
+ * 未配置/恢复出厂由 upg_ctrl_target_load() 返回 CTRL_CFG_DEFAULT=2（单控）；
+ * 只有 APP 下发并保存目标 1 后，双控模式切换才生效。
  */
 static uint8_t s_ctrl_target;
 
@@ -750,7 +752,7 @@ static void factory_reset_process(uint32_t now_ms, uint16_t key_id,
                         }
                         /* 键值下载覆盖层一并清除：恢复出厂后回到 ROM 默认键值 */
                         (void)upg_store_erase_all();
-                        /* 控制目标回到默认（电视机和机顶盒） */
+                        /* 控制目标回到出厂默认（电视机电源和机顶盒，单控；APP设为目标1才启用双控） */
                         (void)upg_ctrl_target_save(CTRL_CFG_DEFAULT);
                         s_ctrl_flags = 0u;
                         task_keyscan_set_ctrl_target(CTRL_CFG_DEFAULT);

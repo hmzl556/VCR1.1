@@ -216,7 +216,7 @@ namespace VcrFactory {
                 case 6:Set(op,"测试中","探测 230400/115200/9600");break;
                 case 7:Set(op,"测试中","读取本次 AT+ECICCID");sim="";break;
                 case ChipIdTest:Set(op,"测试中","读取芯片 Flash UUID");chipid="";break;
-                case 5:due=0;irSub=0;irSendSummary="";ResetIrSendSub();Set(op,"测试中","发送测试：等待红外小板采集就绪，采集 NEC 38 kHz");break;
+                case 5:due=0;irSub=0;irSendSummary="";ResetIrSendSub();Set(op,"测试中","发送测试：等待红外小板采集就绪，采集 "+IrCodeLabel(limits.IrTxK1));break;
                 case IrRecvTest:due=0;irSub=0;irPhase=1;ResetIrRecvSub();Set(op,"测试中","接收测试：等待遥控器红外接收启动");break;
                 case 8:
                     ResetAudio();
@@ -280,6 +280,15 @@ namespace VcrFactory {
             status.Text="遥控器未确认按键启动，请重新连接后复测";
             UpdateControls();
         }
+        static string IrCodeLabel(string code) {
+            string proto=(code??"").Split(',')[0].ToUpperInvariant();
+            if(proto=="RC6")return "RC6 36 kHz";
+            if(proto=="NEC")return "NEC 38 kHz";
+            return proto;
+        }
+        static double IrNominalHz(string protocol) {
+            return String.Equals(protocol,"RC6",StringComparison.OrdinalIgnoreCase)?36000.0:38000.0;
+        }
         void ResetIrSendSub() {
             irDongleArmed=irSeen=irTxAck=false;
             irResult=irTxError=irCapWidths="";
@@ -291,10 +300,11 @@ namespace VcrFactory {
         }
         void HandleIrSendEvent(string value) {
             if(irPhase!=5){WriteLog("忽略未就绪红外采集事件: "+value);return;}
-            if(value=="TIMEOUT"){FailStep(irSub==0?"未捕获到 NEC 38 kHz 信号":"未捕获到 RC6 36 kHz 信号");return;}
+            string label=IrCodeLabel(irSub==0?limits.IrTxK1:limits.IrTxK2);
+            if(value=="TIMEOUT"){FailStep("未捕获到 "+label+" 信号");return;}
             if(value.StartsWith("INVALID")){
                 string detail=value.Length>7?value.Substring(8):"";
-                FailStep((irSub==0?"NEC 38 kHz 信号解码失败":"RC6 36 kHz 信号解码失败")+
+                FailStep(label+" 信号解码失败"+
                     (detail==""?"":"（"+detail+"）")+(irCapWidths==""?"":" 诊断: "+irCapWidths));
                 return;
             }
@@ -308,18 +318,21 @@ namespace VcrFactory {
             if(irSeen)FinishIrSendSub();
         }
         void FinishIrSendSub() {
-            string expected=irSub==0?limits.IrK1:limits.IrK2;
-            string proto=irSub==0?"NEC":"RC6";
+            string expected=irSub==0?limits.IrTxK1:limits.IrTxK2;
+            string proto=expected.Split(',')[0].ToUpperInvariant();
             Match m=Regex.Match(irResult,@"^([A-Z0-9]+),([0-9A-F]{2}),([0-9A-F]{2}),(\d+)$");
             if(!m.Success){FailStep("发送 "+proto+" 回包格式错误: "+irResult);return;}
             string code=m.Groups[1].Value+","+m.Groups[2].Value+","+m.Groups[3].Value;
-            if(code!=expected){FailStep("发送 "+proto+" 码不符: "+code+"，期望 "+expected);return;}
+            if(code!=expected){FailStep("发送 "+m.Groups[1].Value+" 码不符: "+code+"，期望 "+expected);return;}
             // AT+VCRCAP reports the already rounded carrier frequency in Hz.
             double hz=Double.Parse(m.Groups[4].Value,CultureInfo.InvariantCulture);
-            double nominal=irSub==0?38000:36000;
+            double nominal=IrNominalHz(m.Groups[1].Value);
             if(hz<nominal*0.85 || hz>nominal*1.15){FailStep("发送 "+proto+" 载波频率异常: "+hz.ToString("0",CultureInfo.InvariantCulture)+" Hz");return;}
             string measured=code+" @ "+hz.ToString("0",CultureInfo.InvariantCulture)+" Hz";
-            if(irSub==0){irSendSummary=measured;irSub=1;ResetIrSendSub();Set(5,"测试中","发送 NEC 正常，继续等待小板采集 RC6 36 kHz");}
+            if(irSub==0){
+                irSendSummary=measured;irSub=1;ResetIrSendSub();
+                Set(5,"测试中","发送 "+code+" 正常，继续等待小板采集 "+IrCodeLabel(limits.IrTxK2));
+            }
             else{Set(5,"PASS",irSendSummary+"；"+measured+" 通过");CompleteStep();}
         }
         void ResetIrRecvSub() {
@@ -348,14 +361,16 @@ namespace VcrFactory {
         }
         void TryFinishIrRecvSub() {
             if(step!=IrRecvTest || !irEmitterDone || !irBoardDone)return;
-            string proto=irSub==0?"NEC":"RC6";
-            if(!irEmitterPass){FailStep("红外小板发射 "+proto+" 失败: "+irEmitterDetail);return;}
-            if(irBoardStatus!=1){FailStep(irSub==0?"遥控器未接收到 NEC 38 kHz 信号":"遥控器未接收到 RC6 36 kHz 信号");return;}
-            if(irBoardKind!=(irSub==0?2:1)){FailStep("遥控器接收协议不符: kind="+irBoardKind);return;}
             string expected=irSub==0?limits.IrK1:limits.IrK2;
+            string label=IrCodeLabel(expected);
             string[] parts=expected.Split(',');
+            string proto=parts[0].ToUpperInvariant();
+            if(!irEmitterPass){FailStep("红外小板发射 "+label+" 失败: "+irEmitterDetail);return;}
+            if(irBoardStatus!=1){FailStep("遥控器未接收到 "+label+" 信号");return;}
+            int expectedKind=proto=="RC6"?1:2;
+            if(irBoardKind!=expectedKind){FailStep("遥控器接收协议不符: kind="+irBoardKind);return;}
             uint expectedFrame;
-            if(irSub==0){
+            if(proto=="NEC"){
                 uint a=Convert.ToUInt32(parts[1],16),c=Convert.ToUInt32(parts[2],16);
                 expectedFrame=a|((~a&0xFFu)<<8)|(c<<16)|((~c&0xFFu)<<24);
             }else{
@@ -364,10 +379,10 @@ namespace VcrFactory {
             }
             if(irBoardFrame!=expectedFrame){FailStep("接收 "+proto+" 码不符: "+irBoardFrame.ToString("X8")+"，期望 "+expectedFrame.ToString("X8"));return;}
             double hz=irBoardPeriod>0?64000000.0/irBoardPeriod:0;
-            double nominal=irSub==0?38000:36000;
+            double nominal=IrNominalHz(proto);
             if(hz<nominal*0.85 || hz>nominal*1.15){FailStep("接收 "+proto+" 载波频率异常: "+hz.ToString("0",CultureInfo.InvariantCulture)+" Hz");return;}
-            if(irSub==0){irSub=1;ResetIrRecvSub();Set(IrRecvTest,"测试中","接收 NEC 38 kHz 正常，继续等待 RC6 36 kHz");}
-            else{Set(IrRecvTest,"PASS","接收 NEC 38 kHz + RC6 36 kHz 通过");CompleteStep();}
+            if(irSub==0){irSub=1;ResetIrRecvSub();Set(IrRecvTest,"测试中","接收 "+label+" 正常，继续等待 "+IrCodeLabel(limits.IrK2));}
+            else{Set(IrRecvTest,"PASS","接收 "+IrCodeLabel(limits.IrK1)+" + "+IrCodeLabel(limits.IrK2)+" 通过");CompleteStep();}
         }
         void FailStep(string reason) {
             if(step==8) {
@@ -477,7 +492,7 @@ namespace VcrFactory {
                     return;
                 }
                 if(value=="READY"){
-                    if(irPhase==3){irDongleArmed=true;irPhase=4;Set(5,"测试中","红外小板接收采集已就绪，等待遥控器发 "+(irSub==0?"NEC":"RC6"));}
+                    if(irPhase==3){irDongleArmed=true;irPhase=4;Set(5,"测试中","红外小板接收采集已就绪，等待遥控器发 "+(irSub==0?limits.IrTxK1:limits.IrTxK2));}
                     else WriteLog("忽略未就绪红外采集 READY");
                 } else HandleIrSendEvent(value);
                 return;
@@ -561,7 +576,7 @@ namespace VcrFactory {
                     case IrRecvTest:
                         if(n==1 && p[4]==1) {
                             irDeviceReady=true;irPhase=3;
-                            Set(IrRecvTest,"测试中","遥控器接收已就绪，等待小板发射 "+(irSub==0?"NEC 38 kHz":"RC6 36 kHz"));
+                            Set(IrRecvTest,"测试中","遥控器接收已就绪，等待小板发射 "+IrCodeLabel(irSub==0?limits.IrK1:limits.IrK2));
                         } else if(n==1) {
                             FailStep("遥控器红外接收启动失败");
                         } else if(n==8) {
@@ -742,6 +757,12 @@ namespace VcrFactory {
         internal bool TestIrBridgeHandshake() {
             handle=0;gattReady=true;armed=true;factoryRunning=true;testOrder=new[]{5,IrRecvTest};completedTests.Clear();
             limits.IrK1="NEC,51,DC";limits.IrK2="RC6,26,0C";
+            limits.IrTxK1="NEC,51,DC";limits.IrTxK2="NEC,3A,DC";
+            var irDefaults=StationLimits.Parse(new[]{"Confirmed=1"});
+            if(irDefaults.IrTxK1!="NEC,51,DC" || irDefaults.IrTxK2!="NEC,3A,DC" ||
+                irDefaults.IrK1!="NEC,51,DC" || irDefaults.IrK2!="RC6,26,0C")return false;
+            var irCustom=StationLimits.Parse(new[]{"IrTxK2=NEC,3C,DC"});
+            if(!irCustom.Valid || StationLimits.Parse(irCustom.Lines()).IrTxK2!="NEC,3C,DC")return false;
             // Send test: one host item arms the small board's PB10 raw capture for each DUT transmission.
             StartManualTest(5);
             if(step!=5 || due!=0 || irPhase!=1)return false;
@@ -759,9 +780,19 @@ namespace VcrFactory {
             FactoryLine("+VCRCAP:READY");
             irPhase=5;
             OnPacket(0,new byte[]{0xF7,0x56,0x46,11,1});
-            FactoryLine("+VCRCAP:RC6,26,0C,36000");
+            FactoryLine("+VCRCAP:NEC,3A,DC,38222");
             if(rows[5].SubItems[1].Text!="PASS" || step!=0 || !completedTests.Contains(5) ||
-                !rows[5].SubItems[2].Text.Contains("NEC,51,DC @ 38209 Hz；RC6,26,0C @ 36000 Hz 通过"))return false;
+                !rows[5].SubItems[2].Text.Contains("NEC,51,DC @ 38209 Hz；NEC,3A,DC @ 38222 Hz 通过"))return false;
+            // The previous firmware's RC6 STB power code must not pass the updated expected K2 code.
+            StartManualTest(5);
+            irPhase=2;FactoryAck("AT+VCRCAP",true);FactoryLine("+VCRCAP:READY");irPhase=5;
+            OnPacket(0,new byte[]{0xF7,0x56,0x46,5,1});
+            FactoryLine("+VCRCAP:NEC,51,DC,38209");
+            irPhase=2;FactoryAck("AT+VCRCAP",true);FactoryLine("+VCRCAP:READY");irPhase=5;
+            OnPacket(0,new byte[]{0xF7,0x56,0x46,11,1});
+            FactoryLine("+VCRCAP:RC6,26,0C,36220");
+            if(step!=0 || rows[5].SubItems[1].Text!="FAIL" ||
+                !rows[5].SubItems[2].Text.Contains("期望 NEC,3A,DC"))return false;
             // Wrong carrier frequency or no capture fails the send item.
             StartManualTest(5);
             irPhase=2;FactoryAck("AT+VCRCAP",true);FactoryLine("+VCRCAP:READY");irPhase=5;
