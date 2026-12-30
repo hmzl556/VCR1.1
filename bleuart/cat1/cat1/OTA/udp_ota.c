@@ -908,7 +908,13 @@ uint8_t udp_ota_poll_auto_resume(void)
 	}
 	s_pause_done_ms = 0u;
 	co_printf("[OTA  ] auto RESUME backoff %u ms elapsed\r\n", (unsigned)elapsed);
-	return udp_ota_resume_after_pause();
+	if (udp_ota_resume_after_pause() == 0u) {
+		/* 首片未写入等无可续传进度：必须退出会话，恢复按键灯/红外/广播/休眠。 */
+		co_printf("[OTA  ] RESUME impossible, abort session\r\n");
+		udp_ota_fail(3u);
+		return 0u;
+	}
+	return 1u;
 }
 
 uint8_t udp_ota_poll_stall_pause(void)

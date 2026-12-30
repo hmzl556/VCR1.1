@@ -25,6 +25,21 @@ static uint16_t program_sum(unsigned packets){uint16_t sum=0;unsigned seq,i;for(
 static void build_chunk(uint8_t f[547],unsigned seq,unsigned packets){unsigned i;frame_header(f,547);ota_write_be16(f+11,(uint16_t)packets);ota_write_be16(f+13,(uint16_t)seq);ota_write_be32(f+15,FLASH_APP2_START);ota_write_be32(f+19,FLASH_APP2_START+packets*512u-1);ota_write_be16(f+23,0x0202);ota_write_be16(f+25,program_sum(packets));ota_write_be32(f+27,FLASH_APP2_START+(seq-1)*512u);ota_write_be16(f+31,512);for(i=0;i<512;i++)f[33+i]=data_byte(seq,i);f[545]=ota_frame_crc_to_cs(ota_frame_get_crc(f+3,542));}
 static void request(void){const uint8_t *p;uint16_t n;assert(udp_ota_poll_tx_get(&p,&n)==1&&n==24);udp_ota_on_uplink_issued();}
 static void receive(unsigned seq,unsigned packets){uint8_t f[547];request();build_chunk(f,seq,packets);assert(udp_ota_on_rx(f,547)==1);udp_ota_poll_work();assert(s_written_seq==seq);}
+static void zero_progress_pause_exits_session(void)
+{
+ unsigned i,resets0=system_resets,restarts0=restarted;OTA_CHECKPOINT_STRUCT cp;
+ reset();now_ms=1000;peer_connected=0;blue=1;udp_ota_init();
+ udp_ota_on_tag11_task(0x0202,9);assert(udp_ota_session_busy()&&s_written_seq==0);
+ for(i=0;i<CAT1_OTA_CHUNK_RETRY_MAX;i++){request();udp_ota_on_uplink_timeout();}
+ assert(!udp_ota_is_active()&&udp_ota_session_busy()&&s_pause_done_ms!=0);
+ assert(udp_bootload_read_checkpoint(&cp)&&cp.written_seq==0);
+ now_ms+=UDP_OTA_RESUME_BACKOFF_MS-1u;assert(!udp_ota_poll_auto_resume()&&udp_ota_session_busy());
+ now_ms+=1u;assert(!udp_ota_poll_auto_resume());
+ assert(!udp_ota_session_busy()&&!udp_ota_is_active()&&s_expect_seq==1u&&s_written_seq==0u);
+ assert(!udp_bootload_read_checkpoint(&cp)&&system_resets==resets0&&restarted==restarts0+1u&&!blue);
+ udp_ota_on_tag11_task(0x0202,9);
+ assert(udp_ota_session_busy()&&udp_ota_is_active()&&s_expect_seq==1u&&s_written_seq==0u);
+}
 int main(void){unsigned i,n;uint8_t f[547];BOOTLOAD_PARA_STRUCT para;OTA_CHECKPOINT_STRUCT cp;
  reset();now_ms=1000;g_audio_pcm_enabled=1;udp_ota_init();udp_ota_on_tag11_task(0x0202,400);
  assert(udp_ota_session_busy()&&ir_cancels==1&&learn_stops==1&&voice_stops==1&&!g_audio_pcm_enabled&&hid_kept==1);
@@ -44,6 +59,8 @@ int main(void){unsigned i,n;uint8_t f[547];BOOTLOAD_PARA_STRUCT para;OTA_CHECKPO
  /* Read failure at final verification cannot commit an install flag. */
  peer_connected=0;request();fail_read=reads+1;{const uint8_t *p;uint16_t len;(void)udp_ota_poll_tx_get(&p,&len);}fail_read=0;
  assert(!udp_ota_session_busy()&&system_resets==1&&restarted==1);assert(!udp_bootload_read_para(&para)&&para.prog_success_flag!=OTA_UPGRADE_FLAG);
+ /* Zero-progress PAUSE only has written=0: auto-resume must fail and exit the session (no reset). */
+ zero_progress_pause_exits_session();
  /* 441 x 512 = 225,792 B exceeds the 220K APP1/APP2 partition, so the session must be refused. */
  reset();udp_ota_init();n=erases;udp_ota_on_tag11_task(0x0202,441);udp_ota_on_tag11_task(0x0201,10);assert(!udp_ota_session_busy()&&erases==n);
  /* Boot completion hint: after a successful install the app sees the done marker,
@@ -60,4 +77,4 @@ int main(void){unsigned i,n;uint8_t f[547];BOOTLOAD_PARA_STRUCT para;OTA_CHECKPO
   assert(!udp_bootload_is_done_marker_set());}
  /* Marker gone: a later poll must stay quiet. */
  now_ms+=1000;udp_ota_boot_indicate_poll();assert(!blue);
- puts("OTA integrated flow: complete 400-chunk image, reset/resume at chunk 8, duplicate/out-of-order rejection, PAUSE/retry, IR-bank preservation, final read failure forbids install, boot done hint 5 blue pulses PASS");return 0;}
+ puts("OTA integrated flow: complete 400-chunk image, reset/resume at chunk 8, duplicate/out-of-order rejection, PAUSE/retry, zero-progress resume abort, IR-bank preservation, final read failure forbids install, boot done hint 5 blue pulses PASS");return 0;}

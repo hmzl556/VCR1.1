@@ -74,7 +74,7 @@ void udp_ota_boot_indicate_poll(void);
 uint8_t udp_ota_poll_stall_pause(void);
 /** 取走一次 PAUSE 事件（bridge 释放 modem/tx 状态） */
 uint8_t udp_ota_take_pause_event(void);
-/** PAUSE 退避到期后恢复 NEED_SEND 并直接发 0x41；@return 1 本周期刚 RESUME */
+/** PAUSE 退避到期后恢复 NEED_SEND 并直接发 0x41；无可续传进度时结束 OTA 会话恢复普通功能；@return 1 本周期刚 RESUME */
 uint8_t udp_ota_poll_auto_resume(void);
 
 #endif /* UDP_OTA_H */
